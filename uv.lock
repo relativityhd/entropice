@@ -1075,6 +1075,7 @@ dependencies = [
     { name = "distributed" },
     { name = "earthengine-api" },
     { name = "eemont" },
+    { name = "entropyc" },
     { name = "flox" },
     { name = "folium" },
     { name = "geemap" },
@@ -1113,6 +1114,7 @@ requires-dist = [
     { name = "distributed", specifier = ">=2025.5.1" },
     { name = "earthengine-api", specifier = ">=1.6.9" },
     { name = "eemont", specifier = ">=2025.7.1" },
+    { name = "entropyc", git = "ssh://git@github.com/AlbertEMC2Stein/entropyc?branch=refactor%2Ftobi" },
     { name = "flox", specifier = ">=0.10.4" },
     { name = "folium", specifier = ">=0.19.7" },
     { name = "geemap", specifier = ">=0.36.3" },
@@ -1134,10 +1136,19 @@ requires-dist = [
     { name = "smart-geocubes", extras = ["arcticdem", "dask", "stac", "viz"], specifier = ">=0.0.9" },
     { name = "stopuhr", specifier = ">=0.0.10" },
     { name = "xanimate", git = "https://github.com/davbyr/xAnimate" },
-    { name = "xarray", specifier = ">=2025.4.0" },
+    { name = "xarray", specifier = ">=2025.9.0" },
     { name = "xdggs", specifier = ">=0.2.1" },
     { name = "xvec", specifier = ">=0.5.1" },
-    { name = "zarr", extras = ["remote"], specifier = ">=3.0.8" },
+    { name = "zarr", extras = ["remote"], specifier = ">=3.1.3" },
+]
+
+[[package]]
+name = "entropyc"
+version = "0.1.0"
+source = { git = "ssh://git@github.com/AlbertEMC2Stein/entropyc?branch=refactor%2Ftobi#22a191d194a76b6c182481acb2af1bde3f60b49e" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scipy" },
 ]
 
 [[package]]
