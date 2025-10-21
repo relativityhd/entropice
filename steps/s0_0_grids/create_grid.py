@@ -4,6 +4,8 @@ Author: Tobias Hölzer
 Date: 09. June 2025
 """
 
+import os
+from pathlib import Path
 from typing import Literal
 
 import cartopy.crs as ccrs
@@ -25,6 +27,12 @@ from xdggs.healpix import HealpixInfo
 
 traceback.install()
 pretty.install()
+
+DATA_DIR = Path(os.environ.get("DATA_DIR", "../../data")) / "entropyc-rts"
+GRIDS_DIR = DATA_DIR / "grids"
+FIGURES_DIR = DATA_DIR / "figures"
+GRIDS_DIR.mkdir(parents=True, exist_ok=True)
+FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @stopwatch("Create a global hex grid")
@@ -123,7 +131,7 @@ def filter_permafrost_grid(grid: gpd.GeoDataFrame):
     grid = grid.to_crs("EPSG:3413")
 
     # Filter out non-land areas (e.g., oceans)
-    water_mask = gpd.read_file("./data/simplified-water-polygons-split-3857/simplified_water_polygons.shp")
+    water_mask = gpd.read_file(DATA_DIR / "simplified-water-polygons-split-3857/simplified_water_polygons.shp")
     water_mask = water_mask.to_crs("EPSG:3413")
 
     ov = gpd.overlay(grid, water_mask, how="intersection")
@@ -218,14 +226,20 @@ def cli(grid: Literal["hex", "healpix"], level: int):
         print("No valid grid cells found.")
         return
 
-    grid_gdf.to_parquet(f"./data/grids/permafrost_{grid}{level}_grid.parquet")
-    print(f"Saved to ./data/grids/permafrost_{grid}{level}_grid.parquet")
+    grid_file = GRIDS_DIR / f"permafrost_{grid}{level}_grid.parquet"
+    grid_gdf.to_parquet(grid_file)
+    print(f"Saved to {grid_file.resolve()}")
 
     fig = vizualize_grid(grid_gdf, grid, level)
-    fig.savefig(f"./figures/permafrost_{grid}{level}_grid.png", dpi=300)
-    print(f"Saved figure to ./figures/permafrost_{grid}{level}_grid.png")
+    fig_file = FIGURES_DIR / f"permafrost_{grid}{level}_grid.png"
+    fig.savefig(fig_file, dpi=300)
+    print(f"Saved figure to {fig_file.resolve()}")
     plt.close(fig)
 
 
-if __name__ == "__main__":
+def main():  # noqa: D103
     cyclopts.run(cli)
+
+
+if __name__ == "__main__":
+    main()

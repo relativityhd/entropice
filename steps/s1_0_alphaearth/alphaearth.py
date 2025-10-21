@@ -1,6 +1,7 @@
 """Extract satellite embeddings from Google Earth Engine and map them to a grid."""
 
 import os
+import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -10,14 +11,17 @@ import geemap
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-from rich import pretty, traceback
+from rich import pretty, print, traceback
 from rich.progress import track
+
+# Filter out the GeoDataFrame.swapaxes deprecation warning
+warnings.filterwarnings("ignore", message=".*GeoDataFrame.swapaxes.*", category=FutureWarning)
 
 pretty.install()
 traceback.install()
 ee.Initialize(project="ee-tobias-hoelzer")
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "data")) / "entropyc-rts"
+DATA_DIR = Path(os.environ.get("DATA_DIR", "../../data")) / "entropyc-rts"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
 EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -34,10 +38,11 @@ def cli(grid: Literal["hex", "healpix"], level: int, backup_intermediate: bool =
     gridname = f"permafrost_{grid}{level}"
     grid = gpd.read_parquet(DATA_DIR / f"grids/{gridname}_grid.parquet")
 
-    for year in track(range(2022, 2025), total=3, description="Processing years..."):
+    for year in track(range(2017, 2025), total=8, description="Processing years..."):
         embedding_collection = ee.ImageCollection("GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL")
         embedding_collection = embedding_collection.filterDate(f"{year}-01-01", f"{year}-12-31")
-        bands = [f"A{str(i).zfill(2)}" for i in range(64)]
+        aggs = ["median", "stdDev", "min", "max", "mean", "p1", "p5", "p25", "p75", "p95", "p99"]
+        bands = [f"A{str(i).zfill(2)}_{agg}" for i in range(64) for agg in aggs]
 
         def extract_embedding(feature):
             # Filter collection by geometry
@@ -45,7 +50,11 @@ def cli(grid: Literal["hex", "healpix"], level: int, backup_intermediate: bool =
             embedding = embedding_collection.filterBounds(geom).mosaic()
             # Get mean embedding value for the geometry
             mean_dict = embedding.reduceRegion(
-                reducer=ee.Reducer.median(),
+                reducer=ee.Reducer.median()
+                .combine(ee.Reducer.stdDev(), sharedInputs=True)
+                .combine(ee.Reducer.minMax(), sharedInputs=True)
+                .combine(ee.Reducer.mean(), sharedInputs=True)
+                .combine(ee.Reducer.percentile([1, 5, 25, 75, 95, 99]), sharedInputs=True),
                 geometry=geom,
             )
             # Add mean embedding values as properties to the feature
@@ -79,8 +88,14 @@ def cli(grid: Literal["hex", "healpix"], level: int, backup_intermediate: bool =
         # Combine all batch results
         df = pd.concat(all_results, ignore_index=True)
         embeddings_on_grid = grid.merge(df[[*bands, "cell_id"]], on="cell_id", how="left")
-        embeddings_on_grid.to_parquet(EMBEDDINGS_DIR / f"{gridname}_embeddings-{year}.parquet")
+        embeddings_file = EMBEDDINGS_DIR / f"{gridname}_embeddings-{year}.parquet"
+        embeddings_on_grid.to_parquet(embeddings_file)
+        print(f"Saved embeddings for year {year} to {embeddings_file.resolve()}.")
+
+
+def main():  # noqa: D103
+    cyclopts.run(cli)
 
 
 if __name__ == "__main__":
-    cyclopts.run(cli)
+    main()

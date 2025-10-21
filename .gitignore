@@ -14,3 +14,9 @@ data
 
 # Editors
 .vscode/
+
+# Debug / Playground notebooks
+pg.ipynb
+playground.ipynb
+*fix*.ipynb
+*debug*.ipynb

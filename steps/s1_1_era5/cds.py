@@ -14,7 +14,7 @@ from rich import pretty, print, traceback
 traceback.install()
 pretty.install()
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "data")) / "entropyc-rts"
+DATA_DIR = Path(os.environ.get("DATA_DIR", "../../data")) / "entropyc-rts"
 
 
 def hourly(years: str):
