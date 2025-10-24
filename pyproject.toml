@@ -50,6 +50,7 @@ dependencies = [
 
 [project.scripts]
 create-grid = "steps.s0_0_grids.create_grid:main"
+rts = "steps.s0_1_rts.rts:main"
 alpha-earth = "steps.s1_0_alphaearth.alphaearth:main"
 era5 = "steps.s1_1_era5.era5:cli"
 

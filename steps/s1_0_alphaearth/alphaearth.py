@@ -1,4 +1,8 @@
-"""Extract satellite embeddings from Google Earth Engine and map them to a grid."""
+"""Extract satellite embeddings from Google Earth Engine and map them to a grid.
+
+Author: Tobias Hölzer
+Date: October 2025
+"""
 
 import os
 import warnings
