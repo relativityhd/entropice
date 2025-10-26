@@ -4,8 +4,6 @@ Author: Tobias Hölzer
 Date: 09. June 2025
 """
 
-import os
-from pathlib import Path
 from typing import Literal
 
 import cartopy.crs as ccrs
@@ -25,14 +23,45 @@ from shapely.ops import transform
 from stopuhr import stopwatch
 from xdggs.healpix import HealpixInfo
 
+from entropice.paths import get_grid_file, get_grid_viz_file, watermask_file
+
 traceback.install()
 pretty.install()
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "../../data")) / "entropyc-rts"
-GRIDS_DIR = DATA_DIR / "grids"
-FIGURES_DIR = DATA_DIR / "figures"
-GRIDS_DIR.mkdir(parents=True, exist_ok=True)
-FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+
+def open(grid: Literal["hex", "healpix"], level: int):
+    """Open a saved grid from parquet file.
+
+    Args:
+        grid (Literal["hex", "healpix"]): The grid type to use.
+        level (int): The grid level to use.
+
+    Returns:
+        GeoDataFrame: The loaded grid.
+
+    """
+    gridfile = get_grid_file(grid, level)
+    grid = gpd.read_parquet(gridfile)
+    return grid
+
+
+def get_cell_ids(grid: Literal["hex", "healpix"], level: int):
+    """Get the cell IDs of a saved grid.
+
+    Args:
+        grid (Literal["hex", "healpix"]): The grid type to use.
+        level (int): The grid level to use.
+
+    Returns:
+        List[str]: The list of cell IDs.
+
+    """
+    grid_gdf = open(grid, level)
+    cell_ids = grid_gdf["cell_id"].tolist()
+    if grid == "hex":
+        # ? Converting cell IDs from hex strings to integers for xdggs compatibility
+        cell_ids = [int(cid, 16) for cid in cell_ids]
+    return cell_ids
 
 
 @stopwatch("Create a global hex grid")
@@ -131,7 +160,7 @@ def filter_permafrost_grid(grid: gpd.GeoDataFrame):
     grid = grid.to_crs("EPSG:3413")
 
     # Filter out non-land areas (e.g., oceans)
-    water_mask = gpd.read_file(DATA_DIR / "simplified-water-polygons-split-3857/simplified_water_polygons.shp")
+    water_mask = gpd.read_file(watermask_file)
     water_mask = water_mask.to_crs("EPSG:3413")
 
     ov = gpd.overlay(grid, water_mask, how="intersection")
@@ -226,14 +255,14 @@ def cli(grid: Literal["hex", "healpix"], level: int):
         print("No valid grid cells found.")
         return
 
-    grid_file = GRIDS_DIR / f"permafrost_{grid}{level}_grid.parquet"
+    grid_file = get_grid_file(grid, level)
     grid_gdf.to_parquet(grid_file)
-    print(f"Saved to {grid_file.resolve()}")
+    print(f"Saved to {grid_file}")
 
     fig = vizualize_grid(grid_gdf, grid, level)
-    fig_file = FIGURES_DIR / f"permafrost_{grid}{level}_grid.png"
+    fig_file = get_grid_viz_file(grid, level)
     fig.savefig(fig_file, dpi=300)
-    print(f"Saved figure to {fig_file.resolve()}")
+    print(f"Saved figure to {fig_file}")
     plt.close(fig)
 
 

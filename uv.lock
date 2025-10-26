@@ -1199,7 +1199,7 @@ wheels = [
 ]
 
 [[package]]
-name = "entropic-perma-risk"
+name = "entropice"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

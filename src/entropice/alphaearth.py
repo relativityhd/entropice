@@ -4,9 +4,7 @@ Author: Tobias Hölzer
 Date: October 2025
 """
 
-import os
 import warnings
-from pathlib import Path
 from typing import Literal
 
 import cyclopts
@@ -16,8 +14,12 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import xarray as xr
+import xdggs
 from rich import pretty, print, traceback
 from rich.progress import track
+
+from entropice import codecs, grids
+from entropice.paths import get_annual_embeddings_file, get_embeddings_store
 
 # Filter out the GeoDataFrame.swapaxes deprecation warning
 warnings.filterwarnings("ignore", message=".*GeoDataFrame.swapaxes.*", category=FutureWarning)
@@ -26,26 +28,19 @@ pretty.install()
 traceback.install()
 ee.Initialize(project="ee-tobias-hoelzer")
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "../../data")) / "entropyc-rts"
-EMBEDDINGS_DIR = DATA_DIR / "embeddings"
-EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
-
-
 cli = cyclopts.App(name="alpha-earth")
 
 
 @cli.command()
-def download(grid: Literal["hex", "healpix"], level: int, backup_intermediate: bool = False):
+def download(grid: Literal["hex", "healpix"], level: int):
     """Extract satellite embeddings from Google Earth Engine and map them to a grid.
 
     Args:
         grid (Literal["hex", "healpix"]): The grid type to use.
         level (int): The grid level to use.
-        backup_intermediate (bool, optional): Whether to backup intermediate results. Defaults to False.
 
     """
-    gridname = f"permafrost_{grid}{level}"
-    grid = gpd.read_parquet(DATA_DIR / f"grids/{gridname}_grid.parquet")
+    grid_gdf = grids.open(grid, level)
 
     for year in track(range(2017, 2025), total=8, description="Processing years..."):
         embedding_collection = ee.ImageCollection("GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL")
@@ -72,9 +67,9 @@ def download(grid: Literal["hex", "healpix"], level: int, backup_intermediate: b
         # Process grid in batches of 100
         batch_size = 100
         all_results = []
-        n_batches = len(grid) // batch_size
+        n_batches = len(grid_gdf) // batch_size
         for batch_num, batch_grid in track(
-            enumerate(np.array_split(grid, n_batches)),
+            enumerate(np.array_split(grid_gdf, n_batches)),
             description="Processing batches...",
             total=n_batches,
         ):
@@ -88,18 +83,12 @@ def download(grid: Literal["hex", "healpix"], level: int, backup_intermediate: b
             # Store batch results
             all_results.append(df_batch)
 
-            # Save batch immediately to disk as backup
-            if backup_intermediate:
-                batch_filename = f"{gridname}_embeddings-{year}_batch{batch_num:06d}.parquet"
-                batch_result = batch_grid.merge(df_batch[[*bands, "cell_id"]], on="cell_id", how="left")
-                batch_result.to_parquet(EMBEDDINGS_DIR / f"{batch_filename}")
-
         # Combine all batch results
         df = pd.concat(all_results, ignore_index=True)
         embeddings_on_grid = grid.merge(df[[*bands, "cell_id"]], on="cell_id", how="left")
-        embeddings_file = EMBEDDINGS_DIR / f"{gridname}_embeddings-{year}.parquet"
+        embeddings_file = get_annual_embeddings_file(grid, level, year)
         embeddings_on_grid.to_parquet(embeddings_file)
-        print(f"Saved embeddings for year {year} to {embeddings_file.resolve()}.")
+        print(f"Saved embeddings for year {year} to {embeddings_file}.")
 
 
 @cli.command()
@@ -111,36 +100,38 @@ def combine_to_zarr(grid: Literal["hex", "healpix"], level: int):
         level (int): The grid level to use.
 
     """
-    embs = gpd.read_parquet(DATA_DIR / "embeddings" / f"permafrost_{grid}{level}_embeddings-2017.parquet")
-    # ? Converting cell IDs from hex strings to integers for xdggs compatibility
-    cells = [int(cid, 16) for cid in embs.cell_id.to_list()]
+    cell_ids = grids.get_cell_ids(grid, level)
     years = list(range(2017, 2025))
     aggs = ["median", "stdDev", "min", "max", "mean", "p1", "p5", "p25", "p75", "p95", "p99"]
     bands = [f"A{str(i).zfill(2)}" for i in range(64)]
 
     a = xr.DataArray(
         np.nan,
-        dims=("year", "cell", "band", "agg"),
-        coords={"year": years, "cell": cells, "band": bands, "agg": aggs},
-    )
+        dims=("year", "cell_ids", "band", "agg"),
+        coords={"year": years, "cell_ids": cell_ids, "band": bands, "agg": aggs},
+    ).astype(np.float32)
+
     # ? These attributes are needed for xdggs
-    a.cell.attrs = {
+    a.cell_ids.attrs = {
         "grid_name": "h3" if grid == "hex" else "healpix",
         "level": level,
     }
     if grid == "healpix":
-        a.cell.attrs["indexing_scheme"] = "nested"
+        a.cell_ids.attrs["indexing_scheme"] = "nested"
 
     for year in track(years, total=len(years), description="Processing years..."):
-        embs = gpd.read_parquet(DATA_DIR / "embeddings" / f"permafrost_{grid}{level}_embeddings-{year}.parquet")
+        embeddings_file = get_annual_embeddings_file(grid, level, year)
+        embs = gpd.read_parquet(embeddings_file)
         for band in bands:
             for agg in aggs:
                 col = f"{band}_{agg}"
                 a.loc[{"band": band, "agg": agg, "year": year}] = embs[col].to_list()
 
-    zarr_path = EMBEDDINGS_DIR / f"permafrost_{grid}{level}_embeddings.zarr"
-    a.to_zarr(zarr_path, consolidated=False, mode="w")
-    print(f"Saved combined embeddings to {zarr_path.resolve()}.")
+    a = xdggs.decode(a)
+
+    zarr_path = get_embeddings_store(grid, level)
+    a.to_zarr(zarr_path, consolidated=False, mode="w", encoding=codecs.from_ds(a))
+    print(f"Saved combined embeddings to {zarr_path}.")
 
 
 def main():  # noqa: D103
