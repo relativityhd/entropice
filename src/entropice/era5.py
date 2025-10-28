@@ -1,4 +1,4 @@
-# ruff: noqa: PD011
+# ruff: noqa: PD003, PD011
 """Download and preprocess ERA5 data.
 
 Variables of Interest:
@@ -85,14 +85,16 @@ import odc.geo.xr
 import pandas as pd
 import shapely
 import shapely.ops
+import ultraplot as uplt
 import xarray as xr
+import xdggs
 from rich import pretty, print, traceback
 from rich.progress import track
 from shapely.geometry import LineString, Polygon
 from stopuhr import stopwatch
 
 from entropice import codecs, grids, watermask
-from entropice.paths import get_era5_stores
+from entropice.paths import FIGURES_DIR, get_era5_stores
 
 traceback.install(show_locals=True, suppress=[cyclopts, xr, pd, cProfile])
 pretty.install()
@@ -207,6 +209,7 @@ def download_daily_aggregated():
 
     daily_raw = daily_raw.odc.assign_crs("epsg:4326")
     daily_raw = daily_raw.drop_vars(["surface", "number", "depthBelowLandLayer"])
+    daily_raw.attrs = era5.attrs
     daily_store = get_era5_stores("daily")
     print(f"Saving downloaded and daily aggregated ERA5 data to {daily_store}.")
     daily_raw.to_zarr(daily_store, mode="w", encoding=codecs.from_ds(daily_raw), consolidated=False)
@@ -253,6 +256,8 @@ def daily_enrich():
     daily_store = get_era5_stores("daily")
     daily = xr.open_zarr(daily_store, consolidated=False).set_coords("spatial_ref")
     assert "time" in daily.dims, f"Expected dim 'time' to be in {daily.dims=}"
+    # Keep track of stored variables for re-calculation and encodings
+    stored_vars = list(daily.data_vars)
 
     # For better dask performance, all variables are written immediately after calculation
     # The smart scheduling which could performantly handle more is according to docs not yet implemented.
@@ -260,10 +265,11 @@ def daily_enrich():
     def _store(v: str):
         nonlocal daily
 
-        encoding = codecs.from_ds(daily[[v]], include_coords=False)
+        encoding = codecs.from_ds(daily[[v]], include_coords=False) if v not in stored_vars else None
         print(f"Storing enriched daily variable {v} to {daily_store}...")
         with stopwatch("Storing enriched daily variable"):
             daily[[v]].to_zarr(daily_store, mode="a", encoding=encoding, consolidated=False)
+        stored_vars.append(v)
         daily = xr.open_zarr(daily_store, consolidated=False).set_coords("spatial_ref")
 
     # Formulas based on Groeke et. al. (2025) Stochastic Weather generation...
@@ -275,9 +281,10 @@ def daily_enrich():
     daily.t2m_range.attrs = {"long_name": "Daily range of 2 metre temperature", "units": "K"}
     _store("t2m_range")
 
-    daily["t2m_skew"] = (daily.t2m_mean - daily.t2m_min) / daily.t2m_range
-    daily.t2m_skew.attrs = {"long_name": "Daily skewness of 2 metre temperature"}
-    _store("t2m_skew")
+    with np.errstate(invalid="ignore"):
+        daily["t2m_skew"] = (daily.t2m_mean - daily.t2m_min) / daily.t2m_range
+        daily.t2m_skew.attrs = {"long_name": "Daily skewness of 2 metre temperature"}
+        _store("t2m_skew")
 
     daily["thawing_degree_days"] = (daily.t2m_avg - 273.15).clip(min=0)
     daily.thawing_degree_days.attrs = {"long_name": "Thawing degree days", "units": "K"}
@@ -287,25 +294,33 @@ def daily_enrich():
     daily.freezing_degree_days.attrs = {"long_name": "Freezing degree days", "units": "K"}
     _store("freezing_degree_days")
 
-    daily["thawing_days"] = (daily.t2m_avg > 273.15).astype(int)
+    daily["thawing_days"] = (daily.t2m_avg > 273.15).where(~daily.t2m_avg.isnull())
     daily.thawing_days.attrs = {"long_name": "Thawing days"}
     _store("thawing_days")
 
-    daily["freezing_days"] = (daily.t2m_avg < 273.15).astype(int)
+    daily["freezing_days"] = (daily.t2m_avg < 273.15).where(~daily.t2m_avg.isnull())
     daily.freezing_days.attrs = {"long_name": "Freezing days"}
     _store("freezing_days")
 
-    daily["precipitation_occurrences"] = (daily.tp > 0.001).astype(int)
+    daily["precipitation_occurrences"] = (daily.tp > 0.001).where(~daily.tp.isnull())
     daily.precipitation_occurrences.attrs = {"long_name": "Precipitation occurrences"}
     _store("precipitation_occurrences")
 
-    daily["snowfall_occurrences"] = (daily.sf > 0.001).astype(int)
+    daily["snowfall_occurrences"] = (daily.sf > 0.001).where(~daily.sf.isnull())
     daily.snowfall_occurrences.attrs = {"long_name": "Snowfall occurrences"}
     _store("snowfall_occurrences")
 
     daily["naive_snow_isolation"] = daily.snowc_mean * daily.sde_mean
     daily.naive_snow_isolation.attrs = {"long_name": "Naive snow isolation"}
     _store("naive_snow_isolation")
+
+
+def _load_daily():
+    daily_store = get_era5_stores("daily")
+    daily = xr.open_zarr(daily_store, consolidated=False, chunks={"latitude": -1, "longitude": 640})
+    daily = daily.set_coords("spatial_ref")
+    assert "time" in daily.dims, f"Expected dim 'time' to be in {daily.dims=}"
+    return daily
 
 
 def monthly_aggregate():
@@ -319,230 +334,206 @@ def monthly_aggregate():
     The aggregated monthly data is saved to a zarr file for further processing.
 
     """
-    daily_store = get_era5_stores("daily")
-    daily = xr.open_zarr(daily_store, consolidated=False).set_coords("spatial_ref")
-    assert "time" in daily.dims, f"Expected dim 'time' to be in {daily.dims=}"
+    daily = _load_daily()
     daily = daily.sel(time=slice(min_time, max_time))
 
-    # Monthly instant aggregates
-    monthly_instants = []
-    for var in instants:
-        if var.endswith("_min"):
-            agg = daily[var].resample(time="1ME").min().rename(var)
-            agg.attrs = daily[var].attrs
-            agg.attrs["long_name"] = f"Monthly minimum of {daily[var].attrs.get('long_name', var)}"
-            monthly_instants.append(agg)
-        elif var.endswith("_max"):
-            agg = daily[var].resample(time="1ME").max().rename(var)
-            agg.attrs = daily[var].attrs
-            agg.attrs["long_name"] = f"Monthly maximum of {daily[var].attrs.get('long_name', var)}"
-            monthly_instants.append(agg)
-        else:
-            agg = daily[var].resample(time="1ME").median().rename(var)
-            agg.attrs = daily[var].attrs
-            agg.attrs["long_name"] = f"Monthly median of {daily[var].attrs.get('long_name', var)}"
-            monthly_instants.append(agg)
+    monthly = (
+        xr.Dataset(
+            {},
+            coords={
+                "time": daily.time.resample(time="1MS").last(),
+                "latitude": daily.latitude,
+                "longitude": daily.longitude,
+            },
+            attrs=daily.attrs,
+        )
+        .odc.assign_crs("epsg:4326")
+        .chunk({"time": 12, "latitude": -1, "longitude": 640})
+    )
 
-    monthly_accums = []
-    for var in accums:
-        agg = daily[var].resample(time="1ME").sum().rename(var)
-        agg.attrs = daily[var].attrs
-        monthly_accums.append(agg)
-
-    monthly = xr.merge(monthly_instants + monthly_accums)
-    monthly = monthly.chunk({"time": len(monthly.time), "latitude": 256, "longitude": 256})  # ~ 100Mb / chunk for f32
     monthly_store = get_era5_stores("monthly")
-    print(f"Saving monthly aggregated ERA5 data to {monthly_store}.")
+    print(f"Saving empty monthly ERA5 data to {monthly_store}.")
     monthly.to_zarr(monthly_store, mode="w", encoding=codecs.from_ds(monthly), consolidated=False)
 
+    # Monthly instant aggregates
+    for var in instants | accums:
+        if var in accums:
+            monthly[var] = daily[var].resample(time="1MS").sum(skipna=False).rename(var)
+        elif var.endswith("_min"):
+            monthly[var] = daily[var].resample(time="1MS").min().rename(var)
+        elif var.endswith("_max"):
+            monthly[var] = daily[var].resample(time="1MS").max().rename(var)
+        else:
+            monthly[var] = daily[var].resample(time="1MS").median().rename(var)
 
-def multi_monthly_aggregate(monthly: xr.Dataset, n: int = 12) -> xr.Dataset:
+        monthly[var].attrs = daily[var].attrs
+        if var in daily or var.endswith(("_min", "_max")):
+            monthly[var].attrs["long_name"] = monthly[var].attrs.get("long_name", "").replace("Daily", "Monthly")
+        else:
+            monthly[var].attrs["long_name"] = f"Monthly median of {monthly[var].attrs.get('long_name', var)}"
+
+        # Similar storing logic as in daily
+        encoding = codecs.from_ds(monthly[[var]], include_coords=False)
+        print(f"Storing enriched monthly variable {var} to {monthly_store}...")
+        with stopwatch("Storing enriched monthly variable"):
+            monthly[[var]].chunk({"time": 12, "latitude": -1, "longitude": 640}).to_zarr(
+                monthly_store, mode="a", encoding=encoding, consolidated=False
+            )
+        monthly = xr.open_zarr(monthly_store, consolidated=False).set_coords("spatial_ref")
+
+
+def multi_monthly_aggregate(agg: Literal["yearly", "seasonal", "shoulder"] = "yearly"):
     """Aggregate monthly ERA5 data to a multi-month resolution.
 
     Takes monthly aggregated data and creates multi-month aggregates using a shifted
     calendar (October to September) to better capture Arctic seasonal patterns.
 
     Args:
-        monthly (xr.Dataset): The monthly aggregates
-        n (int, optional): Number of months to aggregate over. Defaults to 12.
+        agg (Literal["yearly", "seasonal", "shoulder"], optional): The type of multi-month aggregation.
 
-    Returns:
-        xr.Dataset: The aggregated dataset
 
     """
-    # Instants
-    multimonthly_instants = []
-    for var in instants:
-        if var.endswith("_min"):
-            agg = monthly[var].resample(time=f"{n}MS", label="right").min().rename(var)
-            agg.attrs = monthly[var].attrs
-            agg.attrs["long_name"] = f"{n}-Monthly minimum of {monthly[var].attrs.get('long_name', var)}"
-            multimonthly_instants.append(agg)
+    n = {"yearly": 12, "seasonal": 6, "shoulder": 3}[agg]
+    daily = _load_daily()
+
+    # "Shift" the calendar by slicing the first Jan-Sep and the last Oct-Dec months
+    first_year = daily.time.dt.year.min().item()
+    last_year = daily.time.dt.year.max().item()
+    daily = daily.sel(time=slice(f"{first_year}-10-01", f"{last_year}-09-30"))
+
+    chunks = {"time": 3, "latitude": -1, "longitude": 640}
+    multimonthly = (
+        xr.Dataset(
+            {},
+            coords={
+                "time": daily.resample(time=f"{n}MS").last().time,
+                "latitude": daily.latitude,
+                "longitude": daily.longitude,
+            },
+            attrs=daily.attrs,
+        )
+        .odc.assign_crs("epsg:4326")
+        .chunk(chunks)
+    )
+
+    multimonthly_store = get_era5_stores(agg)
+    print(f"Saving empty multi-monthly ERA5 data to {multimonthly_store}.")
+    multimonthly.to_zarr(multimonthly_store, mode="w", encoding=codecs.from_ds(multimonthly), consolidated=False)
+
+    def _store(var):
+        nonlocal multimonthly
+
+        # Similar storing logic as in daily
+        encoding = codecs.from_ds(multimonthly[[var]], include_coords=False)
+        print(f"Storing enriched multi-monthly variable {var} to {multimonthly_store}...")
+        with stopwatch("Storing enriched multi-monthly variable"):
+            multimonthly[[var]].chunk(chunks).to_zarr(
+                multimonthly_store, mode="a", encoding=encoding, consolidated=False
+            )
+        multimonthly = xr.open_zarr(multimonthly_store, consolidated=False).set_coords("spatial_ref")
+
+    # Multi-Monthly instant aggregates
+    for var in instants | accums:
+        if var in accums:
+            multimonthly[var] = daily[var].resample(time=f"{n}MS").sum(skipna=False).rename(var)
+        elif var.endswith("_min"):
+            multimonthly[var] = daily[var].resample(time=f"{n}MS").min().rename(var)
         elif var.endswith("_max"):
-            agg = monthly[var].resample(time=f"{n}MS", label="right").max().rename(var)
-            agg.attrs = monthly[var].attrs
-            agg.attrs["long_name"] = f"{n}-Monthly maximum of {monthly[var].attrs.get('long_name', var)}"
-            multimonthly_instants.append(agg)
+            multimonthly[var] = daily[var].resample(time=f"{n}MS").max().rename(var)
         else:
-            agg = monthly[var].resample(time=f"{n}MS", label="right").median().rename(var)
-            agg.attrs = monthly[var].attrs
-            agg.attrs["long_name"] = f"{n}-Monthly median of {monthly[var].attrs.get('long_name', var)}"
-            multimonthly_instants.append(agg)
+            multimonthly[var] = daily[var].resample(time=f"{n}MS").median().rename(var)
 
-    # Accums
-    multimonthly_accums = []
-    for var in accums:
-        agg = monthly[var].resample(time=f"{n}MS", label="right").sum().rename(var)
-        agg.attrs = monthly[var].attrs
-        multimonthly_accums.append(agg)
-
-    multimonthly = xr.merge(multimonthly_instants + multimonthly_accums)
+        multimonthly[var].attrs = daily[var].attrs
+        if var in accums or var.endswith(("_min", "_max")):
+            multimonthly[var].attrs["long_name"] = (
+                multimonthly[var].attrs.get("long_name", "").replace("Daily", agg.capitalize())
+            )
+        else:
+            multimonthly[var].attrs["long_name"] = (
+                f"{agg.capitalize()} median of {multimonthly[var].attrs.get('long_name', var)}"
+            )
+        _store(var)
 
     # Effective snow depth
-    m = np.resize(np.arange(1, n + 1), len(monthly.time))
-    m = xr.DataArray(m, coords={"time": monthly.time}, dims=["time"])
-    n_sum = n * (n + 1) // 2
-    multimonthly["effective_snow_depth"] = (monthly.sde_mean * (n + 1 - m)).resample(time=f"{n}MS").sum().rename(
-        "effective_snow_depth"
-    ) / n_sum
+    m = (
+        daily.time.resample(time=f"{n}MS")
+        .map(lambda x: np.arange(1, x.count() + 1))
+        .assign_coords({"time": daily.time})
+    )
+    nd = (
+        daily.time.resample(time=f"{n}MS")
+        .map(lambda x: np.ones(x.count().item()) * x.count().item())
+        .assign_coords({"time": daily.time})
+    )
+    n_sum = (nd * (nd + 1) // 2).resample(time=f"{n}MS").sum()
+    efd = (daily.sde_mean * (nd + 1 - m)).resample(time=f"{n}MS").sum(skipna=False) / n_sum
+    multimonthly["effective_snow_depth"] = efd.rename("effective_snow_depth")
     multimonthly["effective_snow_depth"].attrs = {
         "long_name": "Effective Snow Density",
         "reference": "Slater et. al. (2017)",
         "link": "https://tc.copernicus.org/articles/11/989/2017/tc-11-989-2017.pdf",
     }
-
-    multimonthly = multimonthly.chunk(
-        {"time": len(multimonthly.time), "latitude": 128, "longitude": 1024}
-    )  # ~36Mb / chunk for f64
-    return multimonthly
+    _store("effective_snow_depth")
 
 
-def derive_yearly_variables(yearly: xr.Dataset) -> xr.Dataset:
-    """Derive additional variables from daily data and add them to the yearly dataset.
-
-    Args:
-        yearly (xr.Dataset): The yearly aggregated dataset to enrich.
-
-    Returns:
-        xr.Dataset: The enriched yearly dataset with additional derived variables.
-
-    """
-    assert "time" in yearly.dims, f"Expected dim 'time' to be in {yearly.dims=}"
-    daily_store = get_era5_stores("daily")
-    daily = xr.open_zarr(daily_store, consolidated=False).set_coords("spatial_ref")
-    assert "time" in daily.dims, f"Expected dim 'time' to be in {daily.dims=}"
-    daily = daily.sel(time=slice(min_time, max_time))
-    # ? Note: The functions do not really account for leap years
-    # n_days_in_year = daily.time.groupby("time.year").count().rename("n_days_in_year")
-    n_days_in_year = 365
-
-    # A mask to check which places never thaws
-    # Persist in memory because we need it twice and this dramatically reduces the Dask-Graph size
-    never_thaws = (daily.thawing_days.groupby("time.year").sum(dim="time") == 0).compute()
-
-    # ? First and last thaw day is NOT calculated within the october-september year, but within the calendar year
-    # This results in a much more correct representation of thawing periods in regions where the last thawing day
-    # is between october and december.
-    # This assumes that the 01-01 is almost everywhere one of the coldest days in the year
-    first_thaw_day = daily.thawing_days.groupby("time.year").apply(lambda x: x.argmax(dim="time")) + 1
-    first_thaw_day = first_thaw_day.where(~never_thaws).rename("day_of_first_thaw").rename(year="time")
-    first_thaw_day["time"] = pd.to_datetime([f"{y}-10-01" for y in first_thaw_day.time.values])
-    first_thaw_day.attrs = {"long_name": "Day of first thaw in year", "units": "day of year"}
-    yearly["day_of_first_thaw"] = first_thaw_day.sel(time=yearly.time)
-
-    last_thaw_day = (
-        n_days_in_year - daily.thawing_days[::-1].groupby("time.year").apply(lambda x: x.argmax(dim="time")) + 1
-    )
-    last_thaw_day = last_thaw_day.where(~never_thaws).rename("day_of_last_thaw").rename(year="time")
-    last_thaw_day["time"] = pd.to_datetime([f"{y}-10-01" for y in last_thaw_day.time.values])
-    last_thaw_day.attrs = {"long_name": "Day of last thaw in year", "units": "day of year"}
-    yearly["day_of_last_thaw"] = last_thaw_day.sel(time=yearly.time)
-
-    yearly["thawing_period_length"] = (yearly.day_of_last_thaw - yearly.day_of_first_thaw).rename(
-        "thawing_period_length"
-    )
-    yearly.thawing_period_length.attrs = {"long_name": "Thawing period length in year", "units": "days"}
-
-    # ? First and last freeze day is NOT calculated within the october-september year, but within an july-june year
-    # This results, similar to the thawing days, in a much more correct representation of freezing periods in regions
-    # where the first freezing day is between july and september.
-    # This assumes that the 01-07 is almost everywhere one of the warmest days in the year
-    daily_shifted = daily.copy()
-    daily_shifted["time"] = pd.to_datetime(daily_shifted.time.values) + pd.DateOffset(months=6)
-
-    # A mask to check which places never freeze
-    # Persist in memory because we need it twice and this dramatically reduces the Dask-Graph size
-    never_freezes = (daily_shifted.freezing_days.groupby("time.year").sum(dim="time") == 0).compute()
-
-    first_freezing_day = daily_shifted.freezing_days.groupby("time.year").apply(lambda x: x.argmax(dim="time")) + 1
-    first_freezing_day = first_freezing_day.where(~never_freezes).rename("day_of_first_freeze").rename(year="time")
-    first_freezing_day["time"] = pd.to_datetime([f"{y}-10-01" for y in first_freezing_day.time.values])
-    first_freezing_day.attrs = {"long_name": "Day of first freeze in year", "units": "day of year"}
-    yearly["day_of_first_freeze"] = first_freezing_day.sel(time=yearly.time)
-
-    last_freezing_day = (
-        n_days_in_year
-        - daily_shifted.freezing_days[::-1].groupby("time.year").apply(lambda x: x.argmax(dim="time"))
-        + 1
-    )
-    last_freezing_day = last_freezing_day.where(~never_freezes).rename("day_of_last_freeze").rename(year="time")
-    last_freezing_day["time"] = pd.to_datetime([f"{y}-10-01" for y in last_freezing_day.time.values])
-    last_freezing_day.attrs = {"long_name": "Day of last freeze in year", "units": "day of year"}
-    yearly["day_of_last_freeze"] = last_freezing_day.sel(time=yearly.time)
-
-    yearly["freezing_period_length"] = (yearly.day_of_last_freeze - yearly.day_of_first_freeze).rename(
-        "freezing_period_length"
-    )
-    yearly.freezing_period_length.attrs = {"long_name": "Freezing period length in year", "units": "days"}
-
-    return yearly
+def _get_first_day(x):
+    return x.argmax(dim="time") + 1
 
 
-def yearly_and_seasonal_aggregate():
-    """Aggregate monthly ERA5 data to yearly resolution with seasonal splits.
-
-    Takes monthly aggregated data and creates yearly aggregates using a shifted
-    calendar (October to September) to better capture Arctic seasonal patterns.
-    Creates separate aggregates for full year, winter (Oct-Apr), and summer
-    (May-Sep) periods.
-
-    The first and last incomplete years are excluded from the analysis.
-    Winter months are defined as months 1-7 in the shifted calendar,
-    and summer months are 8-12.
-
-    The final dataset includes yearly, winter, and summer aggregates for all
-    climate variables, saved to a zarr file.
-
-    """
-    monthly_store = get_era5_stores("monthly")
-    monthly = xr.open_zarr(monthly_store, consolidated=False).set_coords("spatial_ref")
-    assert "time" in monthly.dims, f"Expected dim 'time' to be in {monthly.dims=}"
-
-    # "Shift" the calendar by slicing the first Jan-Sep and the last Oct-Dec months
-    first_year = monthly.time.dt.year.min().item()
-    last_year = monthly.time.dt.year.max().item()
-    monthly = monthly.sel(time=slice(f"{first_year}-10-01", f"{last_year}-09-30"))
-
-    yearly = multi_monthly_aggregate(monthly, n=12)
-    yearly = derive_yearly_variables(yearly)
-    yearly = yearly.chunk({"time": len(yearly.time), "latitude": 256, "longitude": 1024})  # ~36Mb / chunk for f32
+def _store_in_yearly(da, var):
     yearly_store = get_era5_stores("yearly")
-    print(f"Saving yearly aggregated ERA5 data to {yearly_store}.")
-    yearly.to_zarr(yearly_store, mode="w", encoding=codecs.from_ds(yearly), consolidated=False)
+    yearly = xr.open_zarr(yearly_store, consolidated=False).set_coords("spatial_ref")
+    assert "time" in yearly.dims, f"Expected dim 'time' to be in {yearly.dims=}"
 
-    summer_winter = multi_monthly_aggregate(monthly, n=6)
+    da["time"] = yearly.time
+    yearly[var] = da.rename(var)
 
-    summer = summer_winter.sel(time=summer_winter.time.dt.month == 4)
-    summer = summer.chunk({"time": len(summer.time), "latitude": 256, "longitude": 1024})  # ~36Mb / chunk for f32
-    summer_store = get_era5_stores("summer")
-    print(f"Saving summer aggregated ERA5 data to {summer_store}.")
-    summer.to_zarr(summer_store, mode="w", encoding=codecs.from_ds(summer), consolidated=False)
+    # Similar storing logic as in daily
+    encoding = codecs.from_ds(yearly[[var]], include_coords=False)
+    chunks = {"time": 20, "latitude": -1, "longitude": 640}
+    print(f"Storing enriched yearly variable {var} to {yearly_store}...")
+    with stopwatch("Storing enriched yearly variable"):
+        yearly[[var]].chunk(chunks).to_zarr(yearly_store, mode="a", encoding=encoding, consolidated=False)
 
-    winter = summer_winter.sel(time=summer_winter.time.dt.month == 10)
-    winter = winter.chunk({"time": len(winter.time), "latitude": 256, "longitude": 1024})  # ~36Mb / chunk for f32
-    winter_store = get_era5_stores("winter")
-    print(f"Saving winter aggregated ERA5 data to {winter_store}.")
-    winter.to_zarr(winter_store, mode="w", encoding=codecs.from_ds(winter), consolidated=False)
+
+def yearly_thaw_periods():
+    daily = _load_daily()
+    first_year = daily.time.dt.year.min().item() + 1
+    last_year = daily.time.dt.year.max().item()
+    daily = daily.sel(time=slice(f"{first_year}-01-01", f"{last_year}-12-31"))
+
+    never_thaws = (daily.thawing_days.resample(time="12MS").sum(dim="time") == 0).persist()
+
+    first_thaw_day = daily.thawing_days.resample(time="12MS").map(_get_first_day).where(~never_thaws)
+    first_thaw_day.attrs = {"long_name": "Day of first thaw in year", "units": "day of year"}
+    _store_in_yearly(first_thaw_day, "day_of_first_thaw")
+
+    n_days_in_year = xr.where(366, 365, daily.time[::-1].dt.is_leap_year).resample(time="12MS").first()
+    last_thaw_day = n_days_in_year - daily.thawing_days[::-1].resample(time="12MS").map(_get_first_day).where(
+        ~never_thaws
+    )
+    last_thaw_day.attrs = {"long_name": "Day of last thaw in year", "units": "day of year"}
+    _store_in_yearly(last_thaw_day, "day_of_last_thaw")
+
+
+def yearly_freeze_periods():
+    daily = _load_daily()
+    first_year = daily.time.dt.year.min().item()
+    last_year = daily.time.dt.year.max().item() - 1
+    daily = daily.sel(time=slice(f"{first_year}-07-01", f"{last_year}-06-30"))
+
+    never_freezes = (daily.freezing_days.resample(time="12MS").sum(dim="time") == 0).persist()
+
+    first_freeze_day = daily.freezing_days.resample(time="12MS").map(_get_first_day).where(~never_freezes)
+    first_freeze_day.attrs = {"long_name": "Day of first freeze in year", "units": "day of year"}
+    _store_in_yearly(first_freeze_day, "day_of_first_freeze")
+
+    n_days_in_year = xr.where(366, 365, daily.time[::-1].dt.is_leap_year).resample(time="12MS").last()
+    last_freeze_day = n_days_in_year - daily.freezing_days[::-1].resample(time="12MS").map(_get_first_day).where(
+        ~never_freezes
+    )
+    last_freeze_day.attrs = {"long_name": "Day of last freeze in year", "units": "day of year"}
+    _store_in_yearly(last_freeze_day, "day_of_last_freeze")
 
 
 @cli.command
@@ -571,8 +562,48 @@ def enrich(n_workers: int = 10, monthly: bool = True, yearly: bool = True, daily
         if monthly:
             monthly_aggregate()
         if yearly:
-            yearly_and_seasonal_aggregate()
+            multi_monthly_aggregate(agg="shoulder")
+            multi_monthly_aggregate(agg="seasonal")
+            multi_monthly_aggregate(agg="yearly")
+            # yearly_thaw_periods()
+            # yearly_freeze_periods()
         print("Enriched ERA5 data with additional features and aggregated it temporally.")
+        stopwatch.summary()
+
+
+@cli.command
+def viz(agg: Literal["daily", "monthly", "yearly", "summer", "winter"]):
+    """Visualize a small overview of ERA5 variables for a given aggregation.
+
+    Args:
+        agg (Literal["daily", "monthly", "yearly", "summer", "winter"]):
+            Aggregation identifier used to locate the appropriate ERA5 Zarr store via
+            get_era5_stores. Determines which dataset is opened and visualized.
+
+    Example:
+        >>> # produce and save an overview for monthly ERA5 data
+        >>> viz("monthly")
+
+    """
+    store = get_era5_stores(agg)
+    ds = xr.open_zarr(store, consolidated=False).set_coords("spatial_ref")
+
+    tis = [0, 1, -2, -1]
+    ts = [str(ds.time.isel(time=t).values)[:10] for t in tis]
+    vnames = [ds[var].attrs.get("long_name", var) for var in ds.data_vars]
+    vunits = [ds[var].attrs.get("units", "") for var in ds.data_vars]
+    vlabels = [f"{name} [{unit}]" if unit else name for name, unit in zip(vnames, vunits)]
+
+    fig, axs = uplt.subplots(ncols=len(tis), nrows=len(vlabels), proj="npaeqd", share=0)
+    axs.format(boundinglat=50, coast=True, toplabels=ts, leftlabels=vlabels)
+    for t in tis:
+        for i, var in enumerate(ds.data_vars):
+            subset = ds[var].isel(time=t).load()
+            m = axs[i, t].pcolormesh(subset, cmap="viridis")
+            axs[i, t].colorbar(m, loc="ll", label=var)
+    fig.format(suptitle="ERA5 Data")
+    (FIGURES_DIR / "era5").mkdir(parents=True, exist_ok=True)
+    fig.savefig(FIGURES_DIR / "era5" / f"{agg}_overview_unaligned.png")
 
 
 # ===========================
@@ -686,6 +717,7 @@ def _create_aligned(
         aligned[var].attrs = ds[var].attrs
 
     aligned = aligned.chunk({"cell_ids": min(len(aligned.cell_ids), 10000), "time": len(aligned.time)})
+    aligned = xdggs.decode(aligned)
     return aligned
 
 
@@ -708,69 +740,45 @@ def spatial_agg(
     grid_gdf = grids.open(grid, level)
     # ? Mask out water, since we don't want to aggregate over oceans
     grid_gdf = watermask.clip_grid(grid_gdf)
+    grid_gdf = grid_gdf.to_crs("epsg:4326")
 
-    summer_unaligned_store = get_era5_stores("summer")
-    winter_unaligned_store = get_era5_stores("winter")
-    yearly_unaligned_store = get_era5_stores("yearly")
-    with stopwatch("Loading summer ERA5 data"):
-        summer_unaligned = xr.open_zarr(summer_unaligned_store, consolidated=False).set_coords("spatial_ref")
-        assert {"latitude", "longitude", "time"} == set(summer_unaligned.dims)
-        assert summer_unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {summer_unaligned.odc.crs}"
-        summer_unaligned = _correct_longs(summer_unaligned)
-    with stopwatch("Loading winter ERA5 data"):
-        winter_unaligned = xr.open_zarr(winter_unaligned_store, consolidated=False).set_coords("spatial_ref")
-        assert {"latitude", "longitude", "time"} == set(winter_unaligned.dims)
-        assert winter_unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {winter_unaligned.odc.crs}"
-        winter_unaligned = _correct_longs(winter_unaligned)
-    with stopwatch("Loading yearly ERA5 data"):
-        yearly_unaligned = xr.open_zarr(yearly_unaligned_store, consolidated=False).set_coords("spatial_ref")
-        assert {"latitude", "longitude", "time"} == set(yearly_unaligned.dims)
-        assert yearly_unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {yearly_unaligned.odc.crs}"
-        yearly_unaligned = _correct_longs(yearly_unaligned)
+    # Precompute the geometries to clip later
+    daily_store = get_era5_stores("daily")
+    daily_unaligned = xr.open_zarr(daily_store, consolidated=False).set_coords("spatial_ref")
+    assert {"latitude", "longitude", "time"} == set(daily_unaligned.dims)
+    assert daily_unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {daily_unaligned.odc.crs}"
+    daily_unaligned = _correct_longs(daily_unaligned)
 
-    summer_data = {
-        var: np.full((len(grid_gdf), len(summer_unaligned.time)), np.nan, dtype=np.float32)
-        for var in summer_unaligned.data_vars
-    }
-    winter_data = {
-        var: np.full((len(grid_gdf), len(winter_unaligned.time)), np.nan, dtype=np.float32)
-        for var in winter_unaligned.data_vars
-    }
-    yearly_data = {
-        var: np.full((len(grid_gdf), len(yearly_unaligned.time)), np.nan, dtype=np.float32)
-        for var in yearly_unaligned.data_vars
-    }
-    for i, (_, row) in track(
-        enumerate(grid_gdf.to_crs("epsg:4326").iterrows()),
-        total=len(grid_gdf),
-        description="Spatially aggregating ERA5 data...",
-    ):
-        geoms = _get_corrected_geoms(row.geometry, summer_unaligned.odc.geobox)
-        if len(geoms) == 0:
-            print(f"Warning: No valid geometry for cell {row.cell_id}.")
-            continue
+    cell_geometries = [_get_corrected_geoms(row.geometry, daily_unaligned.odc.geobox) for _, row in grid_gdf.iterrows()]
 
-        cell_data = extract_cell_data(summer_unaligned, geoms)
-        for var in summer_unaligned.data_vars:
-            summer_data[var][i, :] = cell_data[var].values.astype()
-        cell_data = extract_cell_data(winter_unaligned, geoms)
-        for var in winter_unaligned.data_vars:
-            winter_data[var][i, :] = cell_data[var].values
-        cell_data = extract_cell_data(yearly_unaligned, geoms)
-        for var in yearly_unaligned.data_vars:
-            yearly_data[var][i, :] = cell_data[var].values
+    for agg in ["summer", "winter", "yearly"]:
+        unaligned_store = get_era5_stores(agg)
+        with stopwatch(f"Loading {agg} ERA5 data"):
+            unaligned = xr.open_zarr(unaligned_store, consolidated=False).set_coords("spatial_ref")
+            assert {"latitude", "longitude", "time"} == set(unaligned.dims)
+            assert unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {unaligned.odc.crs}"
+            unaligned = _correct_longs(unaligned)
 
-    summer = _create_aligned(summer_unaligned, summer_data, grid, level)
-    winter = _create_aligned(winter_unaligned, winter_data, grid, level)
-    yearly = _create_aligned(yearly_unaligned, yearly_data, grid, level)
+        data = {
+            var: np.full((len(grid_gdf), len(unaligned.time)), np.nan, dtype=np.float32) for var in unaligned.data_vars
+        }
+        for i, geoms in track(
+            enumerate(cell_geometries),
+            total=len(grid_gdf),
+            description=f"Spatially aggregating {agg} ERA5 data...",
+        ):
+            if len(geoms) == 0:
+                print(f"Warning: No valid geometry for cell {grid_gdf.iloc[i].cell_id}.")
+                continue
 
-    summer_store = get_era5_stores("summer", grid, level)
-    winter_store = get_era5_stores("winter", grid, level)
-    yearly_store = get_era5_stores("yearly", grid, level)
-    summer.to_zarr(summer_store, mode="w", consolidated=False, encoding=codecs.from_ds(summer))
-    winter.to_zarr(winter_store, mode="w", consolidated=False, encoding=codecs.from_ds(winter))
-    yearly.to_zarr(yearly_store, mode="w", consolidated=False, encoding=codecs.from_ds(yearly))
-    print("Finished spatial matching.")
+            cell_data = extract_cell_data(unaligned, geoms)
+            for var in unaligned.data_vars:
+                data[var][i, :] = cell_data[var].values
+
+        aggregated = _create_aligned(unaligned, data, grid, level)
+        store = get_era5_stores(agg, grid, level)
+        aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))
+        print(f"Finished spatial matching for {agg} data.")
     stopwatch.summary()
 
 

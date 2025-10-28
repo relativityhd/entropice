@@ -8,7 +8,7 @@ from typing import Literal
 DATA_DIR = Path(os.environ.get("DATA_DIR", "data")).resolve() / "entropice"
 
 GRIDS_DIR = DATA_DIR / "grids"
-FIGURES_DIR = DATA_DIR / "figures"
+FIGURES_DIR = Path("figures")
 DARTS_DIR = DATA_DIR / "darts"
 ERA5_DIR = DATA_DIR / "era5"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
@@ -63,12 +63,13 @@ def get_embeddings_store(grid: Literal["hex", "healpix"], level: int) -> Path:
 
 
 def get_era5_stores(
-    agg: Literal["daily", "monthly", "summer", "winter", "yearly"],
+    agg: Literal["daily", "monthly", "summer", "winter", "yearly", "seasonal", "shoulder"] = "daily",
     grid: Literal["hex", "healpix"] | None = None,
     level: int | None = None,
 ):
     if grid is None or level is None:
-        return ERA5_DIR / f"{agg}_climate_unaligned.zarr"
+        (ERA5_DIR / "intermediate").mkdir(parents=True, exist_ok=True)
+        return ERA5_DIR / "intermediate" / f"{agg}_climate.zarr"
 
     gridname = _get_gridname(grid, level)
     aligned_path = ERA5_DIR / f"{gridname}_{agg}_climate.zarr"

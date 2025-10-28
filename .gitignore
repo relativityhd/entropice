@@ -9,8 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
-# Data
+# Data & figures
 data
+figures
 
 # Editors
 .vscode/
