@@ -21,3 +21,7 @@ pg.ipynb
 playground.ipynb
 *fix*.ipynb
 *debug*.ipynb
+
+# pixi environments
+.pixi
+*.egg-info

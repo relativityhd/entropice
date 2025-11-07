@@ -1,11 +1,13 @@
 # ruff: noqa: D103
 """Paths for entropice data storage."""
 
+import datetime
 import os
 from pathlib import Path
 from typing import Literal
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "data")).resolve() / "entropice"
+DATA_DIR = Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None)).resolve() / "entropice"
+DATA_DIR = Path("/raid/scratch/tohoel001/data/entropice")  # Temporary hardcoding for FAST cluster
 
 GRIDS_DIR = DATA_DIR / "grids"
 FIGURES_DIR = Path("figures")
@@ -13,6 +15,8 @@ DARTS_DIR = DATA_DIR / "darts"
 ERA5_DIR = DATA_DIR / "era5"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
 WATERMASK_DIR = DATA_DIR / "watermask"
+TRAINING_DIR = DATA_DIR / "training"
+RESULTS_DIR = DATA_DIR / "results"
 
 GRIDS_DIR.mkdir(parents=True, exist_ok=True)
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -20,9 +24,10 @@ DARTS_DIR.mkdir(parents=True, exist_ok=True)
 ERA5_DIR.mkdir(parents=True, exist_ok=True)
 EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
 WATERMASK_DIR.mkdir(parents=True, exist_ok=True)
+TRAINING_DIR.mkdir(parents=True, exist_ok=True)
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-
-watermask_file = DATA_DIR / "simplified_water_polygons.shp"
+watermask_file = WATERMASK_DIR / "simplified_water_polygons.shp"
 
 dartsl2_file = DARTS_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
 dartsl2_cov_file = DARTS_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
@@ -46,7 +51,7 @@ def get_grid_viz_file(grid: Literal["hex", "healpix"], level: int) -> Path:
 
 def get_darts_rts_file(grid: Literal["hex", "healpix"], level: int) -> Path:
     gridname = _get_gridname(grid, level)
-    rtsfile = DARTS_DIR / f"{gridname}_rts.parquet"
+    rtsfile = DARTS_DIR / f"{gridname}_darts.parquet"
     return rtsfile
 
 
@@ -74,3 +79,18 @@ def get_era5_stores(
     gridname = _get_gridname(grid, level)
     aligned_path = ERA5_DIR / f"{gridname}_{agg}_climate.zarr"
     return aligned_path
+
+
+def get_train_dataset_file(grid: Literal["hex", "healpix"], level: int) -> Path:
+    gridname = _get_gridname(grid, level)
+    dataset_file = TRAINING_DIR / f"{gridname}_train_dataset.parquet"
+    return dataset_file
+
+
+def get_cv_results_file(name: str, grid: Literal["hex", "healpix"], level: int) -> Path:
+    gridname = _get_gridname(grid, level)
+    now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    results_dir = RESULTS_DIR / f"{gridname}_{name}_cv{now}"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    results_file = results_dir / "search_results.parquet"
+    return results_file

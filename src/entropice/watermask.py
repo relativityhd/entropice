@@ -27,6 +27,6 @@ def clip_grid(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
     """
     watermask = open()
-    watermask = watermask.to_crs("EPSG:3413")
+    watermask = watermask.to_crs(gdf.crs)
     gdf = gdf.overlay(watermask, how="difference")
     return gdf
