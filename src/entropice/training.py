@@ -259,7 +259,7 @@ def plot_random_cv_results(file: Path):
     figdir = file.parent
 
     # K-Plots
-    metrics = ["accuracy", "recall", "precision", "f1", "jaccard"]
+    metrics = ["f1"]
     for metric in metrics:
         _plot_k_binned(
             results,
