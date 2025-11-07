@@ -48,7 +48,9 @@ dependencies = [
     "xarray>=2025.9.0",
     "xdggs>=0.2.1",
     "xvec>=0.5.1",
-    "zarr[remote]>=3.1.3", "geocube>=0.7.1,<0.8",
+    "zarr[remote]>=3.1.3",
+    "geocube>=0.7.1,<0.8",
+    "streamlit>=1.50.0,<2",
 ]
 
 [project.scripts]
@@ -96,6 +98,15 @@ cuda = "12"
 entropice = { path = ".", editable = true }
 
 [tool.pixi.tasks]
+dashboard = { cmd = [
+    "streamlit",
+    "run",
+    "src/entropice/training_analysis_dashboard.py",
+    "--server.port",
+    "8501",
+    "--server.address",
+    "0.0.0.0",
+] }
 
 [tool.pixi.dependencies]
 pytorch-gpu = ">=2.5.1,<3"
