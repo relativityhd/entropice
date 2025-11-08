@@ -4,12 +4,175 @@ from datetime import datetime
 from pathlib import Path
 
 import altair as alt
+import folium
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import streamlit as st
 import xarray as xr
+from streamlit_folium import st_folium
 
 from entropice.paths import RESULTS_DIR
+
+
+def get_available_result_files() -> list[Path]:
+    """Get all available result files from RESULTS_DIR."""
+    if not RESULTS_DIR.exists():
+        return []
+
+    result_files = []
+    for search_dir in RESULTS_DIR.iterdir():
+        if not search_dir.is_dir():
+            continue
+
+        result_file = search_dir / "search_results.parquet"
+        state_file = search_dir / "best_estimator_state.nc"
+        preds_file = search_dir / "predicted_probabilities.parquet"
+        settings_file = search_dir / "search_settings.toml"
+        if result_file.exists() and state_file.exists() and preds_file.exists() and settings_file.exists():
+            result_files.append(search_dir)
+
+    return sorted(result_files, reverse=True)  # Most recent first
+
+
+def load_and_prepare_results(file_path: Path, k_bin_width: int = 40) -> pd.DataFrame:
+    """Load results file and prepare binned columns.
+
+    Args:
+        file_path: Path to the results parquet file.
+        k_bin_width: Width of bins for initial_K parameter.
+
+    Returns:
+        DataFrame with added binned columns.
+
+    """
+    results = pd.read_parquet(file_path)
+
+    # Automatically determine bin width for initial_K based on data range
+    k_min = results["initial_K"].min()
+    k_max = results["initial_K"].max()
+    # Use configurable bin width, adapted to actual data range
+    k_bins = np.arange(k_min, k_max + k_bin_width, k_bin_width)
+    results["initial_K_binned"] = pd.cut(results["initial_K"], bins=k_bins, right=False)
+
+    # Automatically create logarithmic bins for epsilon parameters based on data range
+    # Use 10 bins spanning the actual data range
+    eps_cl_min = np.log10(results["eps_cl"].min())
+    eps_cl_max = np.log10(results["eps_cl"].max())
+    eps_cl_bins = np.logspace(eps_cl_min, eps_cl_max, num=10)
+
+    eps_e_min = np.log10(results["eps_e"].min())
+    eps_e_max = np.log10(results["eps_e"].max())
+    eps_e_bins = np.logspace(eps_e_min, eps_e_max, num=10)
+
+    results["eps_cl_binned"] = pd.cut(results["eps_cl"], bins=eps_cl_bins)
+    results["eps_e_binned"] = pd.cut(results["eps_e"], bins=eps_e_bins)
+
+    return results
+
+
+def load_and_prepare_model_state(file_path: Path) -> xr.Dataset:
+    """Load a model state from a NetCDF file.
+
+    Args:
+        file_path (Path): The path to the NetCDF file.
+
+    Returns:
+        xr.Dataset: The model state as an xarray Dataset.
+
+    """
+    return xr.open_dataset(file_path, engine="h5netcdf")
+
+
+def extract_embedding_features(model_state: xr.Dataset) -> xr.DataArray | None:
+    """Extract embedding features from the model state.
+
+    Args:
+        model_state: The xarray Dataset containing the model state.
+
+    Returns:
+        xr.DataArray: The extracted embedding features. This DataArray has dimensions
+            ('agg', 'band', 'year') corresponding to the different components of the embedding features.
+            Returns None if no embedding features are found.
+
+    """
+
+    def _is_embedding_feature(feature: str) -> bool:
+        return feature.startswith("embeddings_")
+
+    embedding_features = [f for f in model_state.feature.to_numpy() if _is_embedding_feature(f)]
+    if len(embedding_features) == 0:
+        return None
+
+    # Split the single feature dimension of embedding features into separate dimensions (agg, band, year)
+    embedding_feature_array = model_state.sel(feature=embedding_features)["feature_weights"]
+    embedding_feature_array = embedding_feature_array.assign_coords(
+        agg=("feature", [f.split("_")[1] for f in embedding_features]),
+        band=("feature", [f.split("_")[2] for f in embedding_features]),
+        year=("feature", [f.split("_")[3] for f in embedding_features]),
+    )
+    embedding_feature_array = embedding_feature_array.set_index(feature=["agg", "band", "year"]).unstack("feature")  # noqa: PD010
+    return embedding_feature_array
+
+
+def extract_era5_features(model_state: xr.Dataset) -> xr.DataArray | None:
+    """Extract ERA5 features from the model state.
+
+    Args:
+        model_state: The xarray Dataset containing the model state.
+
+    Returns:
+        xr.DataArray: The extracted ERA5 features. This DataArray has dimensions
+            ('variable', 'time') corresponding to the different components of the ERA5 features.
+            Returns None if no ERA5 features are found.
+
+    """
+
+    def _is_era5_feature(feature: str) -> bool:
+        return feature.startswith("era5_")
+
+    def _extract_var_name(feature: str) -> str:
+        feature = feature.replace("era5_", "")
+        if any(season in feature for season in ["summer", "winter", "OND", "JFM", "AMJ", "JAS"]):
+            return feature.rsplit("_", 2)[0]
+        else:
+            return feature.rsplit("_", 1)[0]
+
+    def _extract_time_name(feature: str) -> str:
+        feature = feature.replace("era5_", "")
+        if any(season in feature for season in ["summer", "winter", "OND", "JFM", "AMJ", "JAS"]):
+            return "_".join(feature.rsplit("_", 2)[-2:])
+        else:
+            return feature.rsplit("_", 1)[-1]
+
+    era5_features = [f for f in model_state.feature.to_numpy() if _is_era5_feature(f)]
+    if len(era5_features) == 0:
+        return None
+    # Split the single feature dimension of era5 features into separate dimensions (variable, time)
+    era5_features_array = model_state.sel(feature=era5_features)["feature_weights"]
+    era5_features_array = era5_features_array.assign_coords(
+        variable=("feature", [_extract_var_name(f) for f in era5_features]),
+        time=("feature", [_extract_time_name(f) for f in era5_features]),
+    )
+    era5_features_array = era5_features_array.set_index(feature=["variable", "time"]).unstack("feature")  # noqa: PD010
+    return era5_features_array
+
+
+# TODO: Extract common features, e.g. area or water content
+
+
+def _plot_prediction_map(preds: gpd.GeoDataFrame) -> folium.Map:
+    """Plot predicted probabilities on a map using Streamlit and Folium.
+
+    Args:
+        preds: GeoDataFrame containing 'predicted_proba' and 'geometry' columns.
+
+    Returns:
+        folium.Map: A Folium map object with the predicted probabilities visualized.
+
+    """
+    m = preds.explore(column="predicted_proba", cmap="Set3", legend=True, tiles="CartoDB positron")
+    return m
 
 
 def _plot_k_binned(
@@ -116,171 +279,6 @@ def _plot_eps_binned(results: pd.DataFrame, target: str, metric: str):
     )
 
     return chart
-
-
-def load_and_prepare_results(file_path: Path, k_bin_width: int = 40) -> pd.DataFrame:
-    """Load results file and prepare binned columns.
-
-    Args:
-        file_path: Path to the results parquet file.
-        k_bin_width: Width of bins for initial_K parameter.
-
-    Returns:
-        DataFrame with added binned columns.
-
-    """
-    results = pd.read_parquet(file_path)
-
-    # Automatically determine bin width for initial_K based on data range
-    k_min = results["initial_K"].min()
-    k_max = results["initial_K"].max()
-    # Use configurable bin width, adapted to actual data range
-    k_bins = np.arange(k_min, k_max + k_bin_width, k_bin_width)
-    results["initial_K_binned"] = pd.cut(results["initial_K"], bins=k_bins, right=False)
-
-    # Automatically create logarithmic bins for epsilon parameters based on data range
-    # Use 10 bins spanning the actual data range
-    eps_cl_min = np.log10(results["eps_cl"].min())
-    eps_cl_max = np.log10(results["eps_cl"].max())
-    eps_cl_bins = np.logspace(eps_cl_min, eps_cl_max, num=10)
-
-    eps_e_min = np.log10(results["eps_e"].min())
-    eps_e_max = np.log10(results["eps_e"].max())
-    eps_e_bins = np.logspace(eps_e_min, eps_e_max, num=10)
-
-    results["eps_cl_binned"] = pd.cut(results["eps_cl"], bins=eps_cl_bins)
-    results["eps_e_binned"] = pd.cut(results["eps_e"], bins=eps_e_bins)
-
-    return results
-
-
-def load_and_prepare_model_state(file_path: Path) -> xr.Dataset:
-    """Load a model state from a NetCDF file.
-
-    Args:
-        file_path (Path): The path to the NetCDF file.
-
-    Returns:
-        xr.Dataset: The model state as an xarray Dataset.
-
-    """
-    return xr.open_dataset(file_path, engine="h5netcdf")
-
-
-def extract_embedding_features(model_state: xr.Dataset) -> xr.DataArray | None:
-    """Extract embedding features from the model state.
-
-    Args:
-        model_state: The xarray Dataset containing the model state.
-
-    Returns:
-        xr.DataArray: The extracted embedding features. This DataArray has dimensions
-            ('agg', 'band', 'year') corresponding to the different components of the embedding features.
-            Returns None if no embedding features are found.
-
-    """
-
-    def _is_embedding_feature(feature: str) -> bool:
-        parts = feature.split("_")
-        if len(parts) != 3:
-            return False
-        _, band, _ = parts
-        if not band.startswith("A"):
-            return False
-        if not band[1:].isdigit():
-            return False
-        return True
-
-    embedding_features = [f for f in model_state.feature.to_numpy() if _is_embedding_feature(f)]
-    if len(embedding_features) == 0:
-        return None
-
-    # Split the single feature dimension of embedding features into separate dimensions (agg, band, year)
-    embedding_feature_array = model_state.sel(feature=embedding_features)["feature_weights"]
-    embedding_feature_array = embedding_feature_array.assign_coords(
-        agg=("feature", [f.split("_")[0] for f in embedding_features]),
-        band=("feature", [f.split("_")[1] for f in embedding_features]),
-        year=("feature", [f.split("_")[2] for f in embedding_features]),
-    )
-    embedding_feature_array = embedding_feature_array.set_index(feature=["agg", "band", "year"]).unstack("feature")  # noqa: PD010
-    return embedding_feature_array
-
-
-def extract_era5_features(model_state: xr.Dataset) -> xr.DataArray | None:
-    """Extract ERA5 features from the model state.
-
-    Args:
-        model_state: The xarray Dataset containing the model state.
-
-    Returns:
-        xr.DataArray: The extracted ERA5 features. This DataArray has dimensions
-            ('variable', 'time') corresponding to the different components of the ERA5 features.
-            Returns None if no ERA5 features are found.
-
-    """
-
-    def _is_era5_feature(feature: str) -> bool:
-        # Instant fit if winter or summer in the name
-        if "winter" in feature or "spring" in feature:
-            return True
-        # Instant fit if OND, JFM, AMJ or JAS in the name
-        if any(season in feature for season in ["OND", "JFM", "AMJ", "JAS"]):
-            return True
-        parts = feature.split("_")
-        if len(parts) == 3:
-            _, band, year = parts
-            if band.startswith("A"):
-                return False
-            if year.isdigit():
-                return True
-        elif parts[-1].isdigit():
-            return True
-        return False
-
-    def _extract_var_name(feature: str) -> str:
-        if any(season in feature for season in ["spring", "winter", "OND", "JFM", "AMJ", "JAS"]):
-            return feature.rsplit("_", 2)[0]
-        else:
-            return feature.rsplit("_", 1)[0]
-
-    def _extract_time_name(feature: str) -> str:
-        if any(season in feature for season in ["spring", "winter", "OND", "JFM", "AMJ", "JAS"]):
-            return "_".join(feature.rsplit("_", 2)[-2:])
-        else:
-            return feature.rsplit("_", 1)[-1]
-
-    era5_features = [f for f in model_state.feature.to_numpy() if _is_era5_feature(f)]
-    if len(era5_features) == 0:
-        return None
-    # Split the single feature dimension of era5 features into separate dimensions (variable, time)
-    era5_features_array = model_state.sel(feature=era5_features)["feature_weights"]
-    era5_features_array = era5_features_array.assign_coords(
-        variable=("feature", [_extract_var_name(f) for f in era5_features]),
-        time=("feature", [_extract_time_name(f) for f in era5_features]),
-    )
-    era5_features_array = era5_features_array.set_index(feature=["variable", "time"]).unstack("feature")  # noqa: PD010
-    return era5_features_array
-
-
-# TODO: Extract common features, e.g. area or water content
-
-
-def get_available_result_files() -> list[Path]:
-    """Get all available result files from RESULTS_DIR."""
-    if not RESULTS_DIR.exists():
-        return []
-
-    result_files = []
-    for search_dir in RESULTS_DIR.iterdir():
-        if not search_dir.is_dir():
-            continue
-
-        result_file = search_dir / "search_results.parquet"
-        state_file = search_dir / "best_estimator_state.nc"
-        if result_file.exists() and state_file.exists():
-            result_files.append(search_dir)
-
-    return sorted(result_files, reverse=True)  # Most recent first
 
 
 def _parse_results_dir_name(results_dir: Path) -> str:
@@ -574,6 +572,95 @@ def _plot_era5_summary(era5_array: xr.DataArray):
     return chart_variable, chart_time
 
 
+def _plot_box_assignments(model_state: xr.Dataset):
+    """Create a heatmap showing which boxes are assigned to which labels/classes.
+
+    Args:
+        model_state: The xarray Dataset containing the model state with box_assignments.
+
+    Returns:
+        Altair chart showing the box-to-label assignment heatmap.
+
+    """
+    # Extract box assignments
+    box_assignments = model_state["box_assignments"]
+
+    # Convert to DataFrame for plotting
+    df = box_assignments.to_dataframe(name="assignment").reset_index()
+
+    # Create heatmap
+    chart = (
+        alt.Chart(df)
+        .mark_rect()
+        .encode(
+            x=alt.X("box:O", title="Box ID", axis=alt.Axis(labelAngle=0)),
+            y=alt.Y("class:N", title="Class Label"),
+            color=alt.Color(
+                "assignment:Q",
+                scale=alt.Scale(scheme="viridis"),
+                title="Assignment Strength",
+            ),
+            tooltip=[
+                alt.Tooltip("class:N", title="Class"),
+                alt.Tooltip("box:O", title="Box"),
+                alt.Tooltip("assignment:Q", format=".4f", title="Assignment"),
+            ],
+        )
+        .properties(
+            height=150,
+            title="Box-to-Label Assignments (Lambda Matrix)",
+        )
+    )
+
+    return chart
+
+
+def _plot_box_assignment_bars(model_state: xr.Dataset):
+    """Create a bar chart showing how many boxes are assigned to each class.
+
+    Args:
+        model_state: The xarray Dataset containing the model state with box_assignments.
+
+    Returns:
+        Altair chart showing count of boxes per class.
+
+    """
+    # Extract box assignments
+    box_assignments = model_state["box_assignments"]
+
+    # Convert to DataFrame
+    df = box_assignments.to_dataframe(name="assignment").reset_index()
+
+    # For each box, find which class it's most strongly assigned to
+    box_to_class = df.groupby("box")["assignment"].idxmax()
+    primary_classes = df.loc[box_to_class, ["box", "class", "assignment"]].reset_index(drop=True)
+
+    # Count boxes per class
+    counts = primary_classes.groupby("class").size().reset_index(name="count")
+
+    # Create bar chart
+    chart = (
+        alt.Chart(counts)
+        .mark_bar()
+        .encode(
+            x=alt.X("class:N", title="Class Label"),
+            y=alt.Y("count:Q", title="Number of Boxes"),
+            color=alt.Color("class:N", title="Class", legend=None),
+            tooltip=[
+                alt.Tooltip("class:N", title="Class"),
+                alt.Tooltip("count:Q", title="Number of Boxes"),
+            ],
+        )
+        .properties(
+            width=600,
+            height=300,
+            title="Number of Boxes Assigned to Each Class (by Primary Assignment)",
+        )
+    )
+
+    return chart
+
+
 def main():
     """Run Streamlit dashboard application."""
     st.set_page_config(page_title="Training Analysis Dashboard", layout="wide")
@@ -609,6 +696,7 @@ def main():
         model_state["feature_weights"] *= n_features
         embedding_feature_array = extract_embedding_features(model_state)
         era5_feature_array = extract_era5_features(model_state)
+        predictions = gpd.read_parquet(results_dir / "predicted_probabilities.parquet").set_crs("epsg:3413")
 
     st.sidebar.success(f"Loaded {len(results)} results")
 
@@ -617,6 +705,12 @@ def main():
     selected_metric = st.sidebar.selectbox(
         "Select Metric", options=available_metrics, help="Choose which metric to visualize"
     )
+
+    # Map visualization
+    st.header("Predictions Map")
+    st.markdown("Map showing predicted classes from the best estimator")
+    m = _plot_prediction_map(predictions)
+    st_folium(m, width="100%", height=300)
 
     # Display some basic statistics
     st.header("Dataset Overview")
@@ -762,6 +856,62 @@ def main():
             """
             **Interpretation:**
             - **Magnitude**: Larger absolute values indicate more important features
+            """
+        )
+
+        # Box-to-Label Assignment Visualization
+        st.subheader("Box-to-Label Assignments")
+        st.markdown(
+            """
+            This visualization shows how the learned boxes (prototypes in feature space) are
+            assigned to different class labels. The ESPA classifier learns K boxes and assigns
+            them to classes through the Lambda matrix. Higher values indicate stronger assignment
+            of a box to a particular class.
+            """
+        )
+
+        with st.spinner("Generating box assignment visualizations..."):
+            col1, col2 = st.columns([0.7, 0.3])
+
+            with col1:
+                st.markdown("### Assignment Heatmap")
+                box_assignment_heatmap = _plot_box_assignments(model_state)
+                st.altair_chart(box_assignment_heatmap, use_container_width=True)
+
+            with col2:
+                st.markdown("### Box Count by Class")
+                box_assignment_bars = _plot_box_assignment_bars(model_state)
+                st.altair_chart(box_assignment_bars, use_container_width=True)
+
+        # Show statistics
+        with st.expander("Box Assignment Statistics"):
+            box_assignments = model_state["box_assignments"].to_pandas()
+            st.write("**Assignment Matrix Statistics:**")
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.metric("Total Boxes", len(box_assignments.columns))
+            with col2:
+                st.metric("Number of Classes", len(box_assignments.index))
+            with col3:
+                st.metric("Mean Assignment", f"{box_assignments.to_numpy().mean():.4f}")
+            with col4:
+                st.metric("Max Assignment", f"{box_assignments.to_numpy().max():.4f}")
+
+            # Show which boxes are most strongly assigned to each class
+            st.write("**Top Box Assignments per Class:**")
+            for class_label in box_assignments.index:
+                top_boxes = box_assignments.loc[class_label].nlargest(5)
+                st.write(
+                    f"**Class {class_label}:** Boxes {', '.join(map(str, top_boxes.index.tolist()))} "
+                    f"(strengths: {', '.join(f'{v:.3f}' for v in top_boxes.to_numpy())})"
+                )
+
+        st.markdown(
+            """
+            **Interpretation:**
+            - Each box can be assigned to multiple classes with different strengths
+            - Boxes with higher assignment values for a class contribute more to that class's predictions
+            - The distribution shows how the model partitions the feature space for classification
             """
         )
 

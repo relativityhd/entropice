@@ -1,12 +1,13 @@
 # ruff: noqa: N806
 """Training dataset preparation and model training."""
 
+import pickle
 from typing import Literal
 
 import cyclopts
 import geopandas as gpd
 import pandas as pd
-import seaborn as sns
+import toml
 import torch
 import xarray as xr
 from entropy import ESPAClassifier
@@ -16,11 +17,9 @@ from sklearn import set_config
 from sklearn.model_selection import KFold, RandomizedSearchCV, train_test_split
 from stopuhr import stopwatch
 
+from entropice.inference import predict_proba
 from entropice.paths import (
     get_cv_results_dir,
-    get_darts_rts_file,
-    get_embeddings_store,
-    get_era5_stores,
     get_train_dataset_file,
 )
 
@@ -29,83 +28,7 @@ pretty.install()
 
 set_config(array_api_dispatch=True)
 
-sns.set_theme("talk", "whitegrid")
 
-cli = cyclopts.App()
-
-
-@cli.command()
-def prepare_dataset(grid: Literal["hex", "healpix"], level: int):
-    """Prepare training dataset by combining DARTS RTS labels, ERA5 data, and embeddings.
-
-    Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
-        level (int): The grid level to use.
-
-    """
-    rts = gpd.read_parquet(get_darts_rts_file(grid=grid, level=level))
-    # Filter to coverage
-    rts = rts[rts["darts_has_coverage"]]
-    # Convert hex cell_id to int
-    if grid == "hex":
-        rts["cell_id"] = rts["cell_id"].apply(lambda x: int(x, 16))
-
-    # Get era5 data
-    era5_df = []
-
-    shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
-    seasons = {
-        10: "winter",
-        4: "summer",
-    }
-    for temporal in ["yearly", "seasonal", "shoulder"]:
-        era5_store = get_era5_stores(temporal, grid=grid, level=level)
-        era5 = xr.open_zarr(era5_store, consolidated=False)
-        era5 = era5.sel(cell_ids=rts["cell_id"].values)
-
-        for var in era5.data_vars:
-            df = era5[var].drop_vars("spatial_ref").to_dataframe()
-            if temporal == "yearly":
-                df["t"] = df.index.get_level_values("time").year
-            elif temporal == "seasonal":
-                df["t"] = (
-                    df.index.get_level_values("time")
-                    .month.map(lambda x: seasons.get(x))
-                    .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
-                )
-            elif temporal == "shoulder":
-                df["t"] = (
-                    df.index.get_level_values("time")
-                    .month.map(lambda x: shoulder_seasons.get(x))
-                    .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
-                )
-            df = (
-                df.pivot_table(index="cell_ids", columns="t", values=var)
-                .rename(columns=lambda x: f"{var}_{x}")
-                .rename_axis(None, axis=1)
-            )
-            era5_df.append(df)
-    era5_df = pd.concat(era5_df, axis=1)
-
-    # Get embeddings data
-    embs_store = get_embeddings_store(grid=grid, level=level)
-    embeddings = xr.open_zarr(embs_store, consolidated=False).__xarray_dataarray_variable__
-    embeddings = embeddings.sel(cell=rts["cell_id"].values)
-
-    embeddings_df = embeddings.to_dataframe(name="value")
-    embeddings_df = embeddings_df.pivot_table(index="cell", columns=["year", "agg", "band"], values="value")
-    embeddings_df.columns = [f"{agg}_{band}_{year}" for year, agg, band in embeddings_df.columns]
-
-    # Combine datasets by cell id / cell
-    # TODO: use prefixes to easy split the features in analysis again
-    dataset = rts.set_index("cell_id").join(era5_df).join(embeddings_df)
-    print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
-
-    dataset_file = get_train_dataset_file(grid=grid, level=level)
-    dataset.reset_index().to_parquet(dataset_file)
-
-
-@cli.command()
 def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
     """Perform random cross-validation on the training dataset.
 
@@ -117,6 +40,7 @@ def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
     """
     data = get_train_dataset_file(grid=grid, level=level)
     data = gpd.read_parquet(data)
+    data = data[data["darts_has_coverage"]]
 
     cols_to_drop = ["cell_id", "geometry", "darts_has_rts"]
     cols_to_drop += [col for col in data.columns if col.startswith("darts_")]
@@ -142,7 +66,7 @@ def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
         clf,
         param_grid,
         n_iter=n_iter,
-        n_jobs=20,
+        n_jobs=16,
         cv=cv,
         random_state=42,
         verbose=10,
@@ -163,6 +87,45 @@ def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
     print(f"Accuracy of the best parameters using the inner CV of the random search: {search.best_score_:.3f}")
     print(f"Accuracy on test set: {test_accuracy:.3f}")
 
+    results_dir = get_cv_results_dir("random_search", grid=grid, level=level)
+
+    # Store the search settings
+    settings = {
+        "grid": grid,
+        "level": level,
+        "random_state": 42,
+        "n_iter": n_iter,
+        "param_grid": {
+            "eps_cl": {
+                "distribution": "loguniform",
+                "low": param_grid["eps_cl"].a,
+                "high": param_grid["eps_cl"].b,
+            },
+            "eps_e": {
+                "distribution": "loguniform",
+                "low": param_grid["eps_e"].a,
+                "high": param_grid["eps_e"].b,
+            },
+            "initial_K": {
+                "distribution": "randint",
+                "low": param_grid["initial_K"].a,
+                "high": param_grid["initial_K"].b,
+            },
+        },
+        "cv_splits": cv.get_n_splits(),
+        "metrics": metrics,
+    }
+    settings_file = results_dir / "search_settings.toml"
+    print(f"Storing search settings to {settings_file}")
+    with open(settings_file, "w") as f:
+        toml.dump({"settings": settings}, f)
+
+    # Store the best estimator model
+    best_model_file = results_dir / "best_estimator_model.pkl"
+    print(f"Storing best estimator model to {best_model_file}")
+    with open(best_model_file, "wb") as f:
+        pickle.dump(search.best_estimator_, f, protocol=pickle.HIGHEST_PROTOCOL)
+
     # Store the search results
     results = pd.DataFrame(search.cv_results_)
     # Parse the params into individual columns
@@ -171,7 +134,6 @@ def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
     results = pd.concat([results.drop(columns=["params"]), params], axis=1)
     results["grid"] = grid
     results["level"] = level
-    results_dir = get_cv_results_dir("random_search", grid=grid, level=level)
     results_file = results_dir / "search_results.parquet"
     print(f"Storing CV results to {results_file}")
     results.to_parquet(results_file)
@@ -219,9 +181,20 @@ def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
     print(f"Storing best estimator state to {state_file}")
     state.to_netcdf(state_file, engine="h5netcdf")
 
+    # Predict probabilities for all cells
+    print("Predicting probabilities for all cells...")
+    preds = predict_proba(grid=grid, level=level, clf=best_estimator)
+    preds_file = results_dir / "predicted_probabilities.parquet"
+    print(f"Storing predicted probabilities to {preds_file}")
+    preds.to_parquet(preds_file)
+
     stopwatch.summary()
     print("Done.")
 
 
+def main():
+    cyclopts.run(random_cv)
+
+
 if __name__ == "__main__":
-    cli()
+    main()
