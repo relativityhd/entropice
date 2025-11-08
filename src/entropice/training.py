@@ -1,14 +1,10 @@
 # ruff: noqa: N806
 """Training dataset preparation and model training."""
 
-from pathlib import Path
 from typing import Literal
 
 import cyclopts
 import geopandas as gpd
-import matplotlib.colors as mcolors
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import seaborn as sns
 import torch
@@ -21,7 +17,7 @@ from sklearn.model_selection import KFold, RandomizedSearchCV, train_test_split
 from stopuhr import stopwatch
 
 from entropice.paths import (
-    get_cv_results_file,
+    get_cv_results_dir,
     get_darts_rts_file,
     get_embeddings_store,
     get_era5_stores,
@@ -55,23 +51,41 @@ def prepare_dataset(grid: Literal["hex", "healpix"], level: int):
         rts["cell_id"] = rts["cell_id"].apply(lambda x: int(x, 16))
 
     # Get era5 data
-    era5_store = get_era5_stores("yearly", grid=grid, level=level)
-    era5 = xr.open_zarr(era5_store, consolidated=False)
-    era5 = era5.sel(cell_ids=rts["cell_id"].values)
-
     era5_df = []
-    for var in era5.data_vars:
-        df = era5[var].drop_vars("spatial_ref").to_dataframe()
-        df["year"] = df.index.get_level_values("time").year
-        df = (
-            df.pivot_table(index="cell_ids", columns="year", values=var)
-            .rename(columns=lambda x: f"{var}_{x}")
-            .rename_axis(None, axis=1)
-        )
-        era5_df.append(df)
-    era5_df = pd.concat(era5_df, axis=1)
 
-    # TODO: season and shoulder data
+    shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
+    seasons = {
+        10: "winter",
+        4: "summer",
+    }
+    for temporal in ["yearly", "seasonal", "shoulder"]:
+        era5_store = get_era5_stores(temporal, grid=grid, level=level)
+        era5 = xr.open_zarr(era5_store, consolidated=False)
+        era5 = era5.sel(cell_ids=rts["cell_id"].values)
+
+        for var in era5.data_vars:
+            df = era5[var].drop_vars("spatial_ref").to_dataframe()
+            if temporal == "yearly":
+                df["t"] = df.index.get_level_values("time").year
+            elif temporal == "seasonal":
+                df["t"] = (
+                    df.index.get_level_values("time")
+                    .month.map(lambda x: seasons.get(x))
+                    .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
+                )
+            elif temporal == "shoulder":
+                df["t"] = (
+                    df.index.get_level_values("time")
+                    .month.map(lambda x: shoulder_seasons.get(x))
+                    .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
+                )
+            df = (
+                df.pivot_table(index="cell_ids", columns="t", values=var)
+                .rename(columns=lambda x: f"{var}_{x}")
+                .rename_axis(None, axis=1)
+            )
+            era5_df.append(df)
+    era5_df = pd.concat(era5_df, axis=1)
 
     # Get embeddings data
     embs_store = get_embeddings_store(grid=grid, level=level)
@@ -83,6 +97,7 @@ def prepare_dataset(grid: Literal["hex", "healpix"], level: int):
     embeddings_df.columns = [f"{agg}_{band}_{year}" for year, agg, band in embeddings_df.columns]
 
     # Combine datasets by cell id / cell
+    # TODO: use prefixes to easy split the features in analysis again
     dataset = rts.set_index("cell_id").join(era5_df).join(embeddings_df)
     print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
 
@@ -91,12 +106,13 @@ def prepare_dataset(grid: Literal["hex", "healpix"], level: int):
 
 
 @cli.command()
-def random_cv(grid: Literal["hex", "healpix"], level: int):
+def random_cv(grid: Literal["hex", "healpix"], level: int, n_iter: int = 2000):
     """Perform random cross-validation on the training dataset.
 
     Args:
         grid (Literal["hex", "healpix"]): The grid type to use.
         level (int): The grid level to use.
+        n_iter (int, optional): Number of parameter settings that are sampled. Defaults to 2000.
 
     """
     data = get_train_dataset_file(grid=grid, level=level)
@@ -125,8 +141,8 @@ def random_cv(grid: Literal["hex", "healpix"], level: int):
     search = RandomizedSearchCV(
         clf,
         param_grid,
-        n_iter=20,
-        n_jobs=24,
+        n_iter=n_iter,
+        n_jobs=20,
         cv=cv,
         random_state=42,
         verbose=10,
@@ -155,139 +171,55 @@ def random_cv(grid: Literal["hex", "healpix"], level: int):
     results = pd.concat([results.drop(columns=["params"]), params], axis=1)
     results["grid"] = grid
     results["level"] = level
-    results_file = get_cv_results_file("random_search", grid=grid, level=level)
+    results_dir = get_cv_results_dir("random_search", grid=grid, level=level)
+    results_file = results_dir / "search_results.parquet"
     print(f"Storing CV results to {results_file}")
     results.to_parquet(results_file)
 
+    # Get the inner state of the best estimator
+    best_estimator = search.best_estimator_
+    # Annotate the state with xarray metadata
+    features = X_data.columns.tolist()
+    labels = y_data.unique().tolist()
+    boxes = list(range(best_estimator.K_))
+    box_centers = xr.DataArray(
+        best_estimator.S_.cpu().numpy(),
+        dims=["feature", "box"],
+        coords={"feature": features, "box": boxes},
+        name="box_centers",
+        attrs={"description": "Centers of the boxes in feature space."},
+    )
+    box_assignments = xr.DataArray(
+        best_estimator.Lambda_.cpu().numpy(),
+        dims=["class", "box"],
+        coords={"class": labels, "box": boxes},
+        name="box_assignments",
+        attrs={"description": "Assignments of samples to boxes."},
+    )
+    feature_weights = xr.DataArray(
+        best_estimator.W_.cpu().numpy(),
+        dims=["feature"],
+        coords={"feature": features},
+        name="feature_weights",
+        attrs={"description": "Feature weights for each box."},
+    )
+    state = xr.Dataset(
+        {
+            "box_centers": box_centers,
+            "box_assignments": box_assignments,
+            "feature_weights": feature_weights,
+        },
+        attrs={
+            "description": "Inner state of the best ESPAClassifier from RandomizedSearchCV.",
+            "grid": grid,
+            "level": level,
+        },
+    )
+    state_file = results_dir / "best_estimator_state.nc"
+    print(f"Storing best estimator state to {state_file}")
+    state.to_netcdf(state_file, engine="h5netcdf")
+
     stopwatch.summary()
-    print("Done.")
-
-    plot_random_cv_results(results_file)
-
-
-def _plot_k_binned(
-    results: pd.DataFrame, target: str, *, vmin_percentile: float | None = None, vmax_percentile: float | None = None
-):
-    assert vmin_percentile is None or vmax_percentile is None, (
-        "Only one of vmin_percentile or vmax_percentile can be set."
-    )
-    assert "initial_K_binned" in results.columns, "initial_K_binned column not found in results."
-    assert target in results.columns, f"{target} column not found in results."
-    assert "eps_e" in results.columns, "eps_e column not found in results."
-    assert "eps_cl" in results.columns, "eps_cl column not found in results."
-
-    # add a colorbar instead of the sampled legend
-    cmap = sns.color_palette("ch:", as_cmap=True)
-    # sufisticated normalization
-    if vmin_percentile is not None:
-        vmin = np.percentile(results[target], vmin_percentile)
-        norm = mcolors.Normalize(vmin=vmin)
-    elif vmax_percentile is not None:
-        vmax = np.percentile(results[target], vmax_percentile)
-        norm = mcolors.Normalize(vmax=vmax)
-    else:
-        norm = mcolors.Normalize()
-    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-
-    # nice col-wrap based on columns
-    n_cols = results["initial_K_binned"].unique().size
-    col_wrap = 5 if n_cols % 5 == 0 else (4 if n_cols % 4 == 0 else 3)
-
-    scatter = sns.relplot(
-        data=results,
-        x="eps_e",
-        y="eps_cl",
-        hue=target,
-        hue_norm=sm.norm,
-        palette=cmap,
-        legend=False,
-        col="initial_K_binned",
-        col_wrap=col_wrap,
-    )
-
-    # Apply log scale to all axes
-    for ax in scatter.axes.flat:
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-
-    # Tight layout
-    scatter.figure.tight_layout()
-
-    # Add a shared colorbar at the bottom
-    scatter.figure.subplots_adjust(bottom=0.15)  # Make room for the colorbar
-    cbar_ax = scatter.figure.add_axes([0.15, 0.05, 0.7, 0.02])  # [left, bottom, width, height]
-    cbar = scatter.figure.colorbar(sm, cax=cbar_ax, orientation="horizontal")
-    cbar.set_label(target)
-
-    return scatter
-
-
-def _plot_eps_binned(results: pd.DataFrame, target: str, metric: str):
-    assert "initial_K" in results.columns, "initial_K column not found in results."
-    assert metric in results.columns, f"{metric} not found in results."
-
-    if target == "eps_cl":
-        hue = "eps_cl"
-        col = "eps_e_binned"
-    elif target == "eps_e":
-        hue = "eps_e"
-        col = "eps_cl_binned"
-    assert hue in results.columns, f"{hue} column not found in results."
-    assert col in results.columns, f"{col} column not found in results."
-
-    return sns.relplot(results, x="initial_K", y=metric, hue=hue, col=col, col_wrap=5, hue_norm=mcolors.LogNorm())
-
-
-@cli.command()
-def plot_random_cv_results(file: Path):
-    """Plot analysis of the results from the RandomCVSearch.
-
-    Args:
-        file (Path): The file of the results.
-
-    """
-    print(f"Plotting random CV results from {file}...")
-    results = pd.read_parquet(file)
-    # Bin the initial_K into 40er bins
-    results["initial_K_binned"] = pd.cut(results["initial_K"], bins=range(20, 401, 40), right=False)
-    # Bin the eps_cl and eps_e into logarithmic bins
-    eps_cl_bins = np.logspace(-3, 7, num=10)
-    eps_e_bins = np.logspace(-3, 7, num=10)
-    results["eps_cl_binned"] = pd.cut(results["eps_cl"], bins=eps_cl_bins)
-    results["eps_e_binned"] = pd.cut(results["eps_e"], bins=eps_e_bins)
-
-    figdir = file.parent
-
-    # K-Plots
-    metrics = ["f1"]
-    for metric in metrics:
-        _plot_k_binned(
-            results,
-            f"mean_test_{metric}",
-            vmin_percentile=50,
-        ).figure.savefig(figdir / f"params3d-mean_{metric}.pdf")
-        _plot_k_binned(
-            results,
-            f"std_test_{metric}",
-            vmax_percentile=50,
-        ).figure.savefig(figdir / f"params3d-std_{metric}.pdf")
-        _plot_k_binned(results, f"mean_test_{metric}").figure.savefig(figdir / f"params3d-mean_{metric}-noperc.pdf")
-        _plot_k_binned(results, f"std_test_{metric}").figure.savefig(figdir / f"params3d-std_{metric}-noperc.pdf")
-
-        # eps-Plots
-        _plot_eps_binned(
-            results,
-            "eps_cl",
-            f"mean_test_{metric}",
-        ).figure.savefig(figdir / f"k-eps_cl-mean_{metric}.pdf")
-        _plot_eps_binned(
-            results,
-            "eps_e",
-            f"mean_test_{metric}",
-        ).figure.savefig(figdir / f"k-eps_e-mean_{metric}.pdf")
-
-        # Close all figures
-        plt.close("all")
     print("Done.")
 
 

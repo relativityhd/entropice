@@ -1,17 +1,15 @@
 """Streamlit dashboard for training analysis results visualization."""
 
+from datetime import datetime
 from pathlib import Path
 
-import matplotlib.colors as mcolors
-import matplotlib.pyplot as plt
+import altair as alt
 import numpy as np
 import pandas as pd
-import seaborn as sns
 import streamlit as st
+import xarray as xr
 
 from entropice.paths import RESULTS_DIR
-
-sns.set_theme("talk", "whitegrid")
 
 
 def _plot_k_binned(
@@ -30,50 +28,47 @@ def _plot_k_binned(
     assert "eps_e" in results.columns, "eps_e column not found in results."
     assert "eps_cl" in results.columns, "eps_cl column not found in results."
 
-    # add a colorbar instead of the sampled legend
-    cmap = sns.color_palette("ch:", as_cmap=True)
-    # sophisticated normalization
+    # Prepare data
+    plot_data = results[["eps_e", "eps_cl", "initial_K_binned", target]].copy()
+
+    # Sort bins by their left value and convert to string with sorted categories
+    plot_data = plot_data.sort_values("initial_K_binned")
+    plot_data["initial_K_binned"] = plot_data["initial_K_binned"].astype(str)
+    bin_order = plot_data["initial_K_binned"].unique().tolist()
+
+    # Determine color scale domain
     if vmin_percentile is not None:
         vmin = np.percentile(results[target], vmin_percentile)
-        norm = mcolors.Normalize(vmin=vmin)
+        color_scale = alt.Scale(scheme="viridis", domain=[vmin, plot_data[target].max()])
     elif vmax_percentile is not None:
         vmax = np.percentile(results[target], vmax_percentile)
-        norm = mcolors.Normalize(vmax=vmax)
+        color_scale = alt.Scale(scheme="viridis", domain=[plot_data[target].min(), vmax])
     else:
-        norm = mcolors.Normalize()
-    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+        color_scale = alt.Scale(scheme="viridis")
 
-    # nice col-wrap based on columns
-    n_cols = results["initial_K_binned"].unique().size
-    col_wrap = 5 if n_cols % 5 == 0 else (4 if n_cols % 4 == 0 else 3)
-
-    scatter = sns.relplot(
-        data=results,
-        x="eps_e",
-        y="eps_cl",
-        hue=target,
-        hue_norm=sm.norm,
-        palette=cmap,
-        legend=False,
-        col="initial_K_binned",
-        col_wrap=col_wrap,
+    # Create the chart
+    chart = (
+        alt.Chart(plot_data)
+        .mark_circle(size=60, opacity=0.7)
+        .encode(
+            x=alt.X(
+                "eps_e:Q",
+                scale=alt.Scale(type="log"),
+                axis=alt.Axis(title="eps_e", grid=True, gridOpacity=0.5),
+            ),
+            y=alt.Y(
+                "eps_cl:Q",
+                scale=alt.Scale(type="log"),
+                axis=alt.Axis(title="eps_cl", grid=True, gridOpacity=0.5),
+            ),
+            color=alt.Color(f"{target}:Q", scale=color_scale, title=target),
+            tooltip=["eps_e:Q", "eps_cl:Q", alt.Tooltip(f"{target}:Q", format=".4f"), "initial_K_binned:N"],
+        )
+        .properties(width=200, height=200)
+        .facet(facet=alt.Facet("initial_K_binned:N", title="Initial K", sort=bin_order), columns=5)
     )
 
-    # Apply log scale to all axes
-    for ax in scatter.axes.flat:
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-
-    # Tight layout
-    scatter.figure.tight_layout()
-
-    # Add a shared colorbar at the bottom
-    scatter.figure.subplots_adjust(bottom=0.15)  # Make room for the colorbar
-    cbar_ax = scatter.figure.add_axes([0.15, 0.05, 0.7, 0.02])  # [left, bottom, width, height]
-    cbar = scatter.figure.colorbar(sm, cax=cbar_ax, orientation="horizontal")
-    cbar.set_label(target)
-
-    return scatter
+    return chart
 
 
 def _plot_eps_binned(results: pd.DataFrame, target: str, metric: str):
@@ -93,23 +88,181 @@ def _plot_eps_binned(results: pd.DataFrame, target: str, metric: str):
     assert hue in results.columns, f"{hue} column not found in results."
     assert col in results.columns, f"{col} column not found in results."
 
-    return sns.relplot(results, x="initial_K", y=metric, hue=hue, col=col, col_wrap=5, hue_norm=mcolors.LogNorm())
+    # Prepare data
+    plot_data = results[["initial_K", metric, hue, col]].copy()
+
+    # Sort bins by their left value and convert to string with sorted categories
+    plot_data = plot_data.sort_values(col)
+    plot_data[col] = plot_data[col].astype(str)
+    bin_order = plot_data[col].unique().tolist()
+
+    # Create the chart
+    chart = (
+        alt.Chart(plot_data)
+        .mark_circle(size=60, opacity=0.7)
+        .encode(
+            x=alt.X("initial_K:Q", title="Initial K"),
+            y=alt.Y(f"{metric}:Q", title=metric),
+            color=alt.Color(f"{hue}:Q", scale=alt.Scale(type="log", scheme="viridis"), title=hue),
+            tooltip=[
+                "initial_K:Q",
+                alt.Tooltip(f"{metric}:Q", format=".4f"),
+                alt.Tooltip(f"{hue}:Q", format=".2e"),
+                f"{col}:N",
+            ],
+        )
+        .properties(width=200, height=200)
+        .facet(facet=alt.Facet(f"{col}:N", title=col.replace("_binned", ""), sort=bin_order), columns=5)
+    )
+
+    return chart
 
 
-def load_and_prepare_results(file_path: Path) -> pd.DataFrame:
-    """Load results file and prepare binned columns."""
+def load_and_prepare_results(file_path: Path, k_bin_width: int = 40) -> pd.DataFrame:
+    """Load results file and prepare binned columns.
+
+    Args:
+        file_path: Path to the results parquet file.
+        k_bin_width: Width of bins for initial_K parameter.
+
+    Returns:
+        DataFrame with added binned columns.
+
+    """
     results = pd.read_parquet(file_path)
 
-    # Bin the initial_K into 40er bins
-    results["initial_K_binned"] = pd.cut(results["initial_K"], bins=range(20, 401, 40), right=False)
+    # Automatically determine bin width for initial_K based on data range
+    k_min = results["initial_K"].min()
+    k_max = results["initial_K"].max()
+    # Use configurable bin width, adapted to actual data range
+    k_bins = np.arange(k_min, k_max + k_bin_width, k_bin_width)
+    results["initial_K_binned"] = pd.cut(results["initial_K"], bins=k_bins, right=False)
 
-    # Bin the eps_cl and eps_e into logarithmic bins
-    eps_cl_bins = np.logspace(-3, 7, num=10)
-    eps_e_bins = np.logspace(-3, 7, num=10)
+    # Automatically create logarithmic bins for epsilon parameters based on data range
+    # Use 10 bins spanning the actual data range
+    eps_cl_min = np.log10(results["eps_cl"].min())
+    eps_cl_max = np.log10(results["eps_cl"].max())
+    eps_cl_bins = np.logspace(eps_cl_min, eps_cl_max, num=10)
+
+    eps_e_min = np.log10(results["eps_e"].min())
+    eps_e_max = np.log10(results["eps_e"].max())
+    eps_e_bins = np.logspace(eps_e_min, eps_e_max, num=10)
+
     results["eps_cl_binned"] = pd.cut(results["eps_cl"], bins=eps_cl_bins)
     results["eps_e_binned"] = pd.cut(results["eps_e"], bins=eps_e_bins)
 
     return results
+
+
+def load_and_prepare_model_state(file_path: Path) -> xr.Dataset:
+    """Load a model state from a NetCDF file.
+
+    Args:
+        file_path (Path): The path to the NetCDF file.
+
+    Returns:
+        xr.Dataset: The model state as an xarray Dataset.
+
+    """
+    return xr.open_dataset(file_path, engine="h5netcdf")
+
+
+def extract_embedding_features(model_state: xr.Dataset) -> xr.DataArray | None:
+    """Extract embedding features from the model state.
+
+    Args:
+        model_state: The xarray Dataset containing the model state.
+
+    Returns:
+        xr.DataArray: The extracted embedding features. This DataArray has dimensions
+            ('agg', 'band', 'year') corresponding to the different components of the embedding features.
+            Returns None if no embedding features are found.
+
+    """
+
+    def _is_embedding_feature(feature: str) -> bool:
+        parts = feature.split("_")
+        if len(parts) != 3:
+            return False
+        _, band, _ = parts
+        if not band.startswith("A"):
+            return False
+        if not band[1:].isdigit():
+            return False
+        return True
+
+    embedding_features = [f for f in model_state.feature.to_numpy() if _is_embedding_feature(f)]
+    if len(embedding_features) == 0:
+        return None
+
+    # Split the single feature dimension of embedding features into separate dimensions (agg, band, year)
+    embedding_feature_array = model_state.sel(feature=embedding_features)["feature_weights"]
+    embedding_feature_array = embedding_feature_array.assign_coords(
+        agg=("feature", [f.split("_")[0] for f in embedding_features]),
+        band=("feature", [f.split("_")[1] for f in embedding_features]),
+        year=("feature", [f.split("_")[2] for f in embedding_features]),
+    )
+    embedding_feature_array = embedding_feature_array.set_index(feature=["agg", "band", "year"]).unstack("feature")  # noqa: PD010
+    return embedding_feature_array
+
+
+def extract_era5_features(model_state: xr.Dataset) -> xr.DataArray | None:
+    """Extract ERA5 features from the model state.
+
+    Args:
+        model_state: The xarray Dataset containing the model state.
+
+    Returns:
+        xr.DataArray: The extracted ERA5 features. This DataArray has dimensions
+            ('variable', 'time') corresponding to the different components of the ERA5 features.
+            Returns None if no ERA5 features are found.
+
+    """
+
+    def _is_era5_feature(feature: str) -> bool:
+        # Instant fit if winter or summer in the name
+        if "winter" in feature or "spring" in feature:
+            return True
+        # Instant fit if OND, JFM, AMJ or JAS in the name
+        if any(season in feature for season in ["OND", "JFM", "AMJ", "JAS"]):
+            return True
+        parts = feature.split("_")
+        if len(parts) == 3:
+            _, band, year = parts
+            if band.startswith("A"):
+                return False
+            if year.isdigit():
+                return True
+        elif parts[-1].isdigit():
+            return True
+        return False
+
+    def _extract_var_name(feature: str) -> str:
+        if any(season in feature for season in ["spring", "winter", "OND", "JFM", "AMJ", "JAS"]):
+            return feature.rsplit("_", 2)[0]
+        else:
+            return feature.rsplit("_", 1)[0]
+
+    def _extract_time_name(feature: str) -> str:
+        if any(season in feature for season in ["spring", "winter", "OND", "JFM", "AMJ", "JAS"]):
+            return "_".join(feature.rsplit("_", 2)[-2:])
+        else:
+            return feature.rsplit("_", 1)[-1]
+
+    era5_features = [f for f in model_state.feature.to_numpy() if _is_era5_feature(f)]
+    if len(era5_features) == 0:
+        return None
+    # Split the single feature dimension of era5 features into separate dimensions (variable, time)
+    era5_features_array = model_state.sel(feature=era5_features)["feature_weights"]
+    era5_features_array = era5_features_array.assign_coords(
+        variable=("feature", [_extract_var_name(f) for f in era5_features]),
+        time=("feature", [_extract_time_name(f) for f in era5_features]),
+    )
+    era5_features_array = era5_features_array.set_index(feature=["variable", "time"]).unstack("feature")  # noqa: PD010
+    return era5_features_array
+
+
+# TODO: Extract common features, e.g. area or water content
 
 
 def get_available_result_files() -> list[Path]:
@@ -119,12 +272,306 @@ def get_available_result_files() -> list[Path]:
 
     result_files = []
     for search_dir in RESULTS_DIR.iterdir():
-        if search_dir.is_dir():
-            result_file = search_dir / "search_results.parquet"
-            if result_file.exists():
-                result_files.append(result_file)
+        if not search_dir.is_dir():
+            continue
+
+        result_file = search_dir / "search_results.parquet"
+        state_file = search_dir / "best_estimator_state.nc"
+        if result_file.exists() and state_file.exists():
+            result_files.append(search_dir)
 
     return sorted(result_files, reverse=True)  # Most recent first
+
+
+def _parse_results_dir_name(results_dir: Path) -> str:
+    gridname, date = results_dir.name.split("_random_search_cv")
+    gridname = gridname.lstrip("permafrost_")
+    date = datetime.strptime(date, "%Y%m%d-%H%M%S")
+    date = date.strftime("%Y-%m-%d %H:%M:%S")
+    return f"{gridname} ({date})"
+
+
+def _plot_top_features(model_state: xr.Dataset, top_n: int = 10):
+    """Plot the top N most important features based on feature weights.
+
+    Args:
+        model_state: The xarray Dataset containing the model state.
+        top_n: Number of top features to display.
+
+    Returns:
+        Altair chart showing the top features by importance.
+
+    """
+    # Extract feature weights
+    feature_weights = model_state["feature_weights"].to_pandas()
+
+    # Sort by absolute weight and take top N
+    top_features = feature_weights.abs().nlargest(top_n).sort_values(ascending=True)
+
+    # Create DataFrame for plotting with original (signed) weights
+    plot_data = pd.DataFrame(
+        {
+            "feature": top_features.index,
+            "weight": feature_weights.loc[top_features.index].to_numpy(),
+            "abs_weight": top_features.to_numpy(),
+        }
+    )
+
+    # Create horizontal bar chart
+    chart = (
+        alt.Chart(plot_data)
+        .mark_bar()
+        .encode(
+            y=alt.Y("feature:N", title="Feature", sort="-x", axis=alt.Axis(labelLimit=300)),
+            x=alt.X("weight:Q", title="Feature Weight (scaled by number of features)"),
+            color=alt.condition(
+                alt.datum.weight > 0,
+                alt.value("steelblue"),  # Positive weights
+                alt.value("coral"),  # Negative weights
+            ),
+            tooltip=[
+                alt.Tooltip("feature:N", title="Feature"),
+                alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+                alt.Tooltip("abs_weight:Q", format=".4f", title="Absolute Weight"),
+            ],
+        )
+        .properties(
+            width=600,
+            height=400,
+            title=f"Top {top_n} Most Important Features",
+        )
+    )
+
+    return chart
+
+
+def _plot_embedding_heatmap(embedding_array: xr.DataArray):
+    """Create a heatmap showing embedding feature weights across bands and years.
+
+    Args:
+        embedding_array: DataArray with dimensions (agg, band, year) containing feature weights.
+
+    Returns:
+        Altair chart showing the heatmap.
+
+    """
+    # Convert to DataFrame for plotting
+    df = embedding_array.to_dataframe(name="weight").reset_index()
+
+    # Create faceted heatmap
+    chart = (
+        alt.Chart(df)
+        .mark_rect()
+        .encode(
+            x=alt.X("year:O", title="Year"),
+            y=alt.Y("band:O", title="Band", sort=alt.SortField(field="band", order="ascending")),
+            color=alt.Color(
+                "weight:Q",
+                scale=alt.Scale(scheme="redblue", domainMid=0),
+                title="Weight",
+            ),
+            tooltip=[
+                alt.Tooltip("agg:N", title="Aggregation"),
+                alt.Tooltip("band:N", title="Band"),
+                alt.Tooltip("year:O", title="Year"),
+                alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+            ],
+        )
+        .properties(width=200, height=200)
+        .facet(facet=alt.Facet("agg:N", title="Aggregation"), columns=11)
+    )
+
+    return chart
+
+
+def _plot_embedding_aggregation_summary(embedding_array: xr.DataArray):
+    """Create bar charts summarizing embedding weights by aggregation, band, and year.
+
+    Args:
+        embedding_array: DataArray with dimensions (agg, band, year) containing feature weights.
+
+    Returns:
+        Tuple of three Altair charts (by_agg, by_band, by_year).
+
+    """
+    # Aggregate by different dimensions
+    by_agg = embedding_array.mean(dim=["band", "year"]).to_pandas().abs()
+    by_band = embedding_array.mean(dim=["agg", "year"]).to_pandas().abs()
+    by_year = embedding_array.mean(dim=["agg", "band"]).to_pandas().abs()
+
+    # Create DataFrames
+    df_agg = pd.DataFrame({"dimension": by_agg.index, "mean_abs_weight": by_agg.to_numpy()})
+    df_band = pd.DataFrame({"dimension": by_band.index, "mean_abs_weight": by_band.to_numpy()})
+    df_year = pd.DataFrame({"dimension": by_year.index, "mean_abs_weight": by_year.to_numpy()})
+
+    # Sort by weight
+    df_agg = df_agg.sort_values("mean_abs_weight", ascending=True)
+    df_band = df_band.sort_values("mean_abs_weight", ascending=True)
+    df_year = df_year.sort_values("mean_abs_weight", ascending=True)
+
+    # Create charts with different colors
+    chart_agg = (
+        alt.Chart(df_agg)
+        .mark_bar()
+        .encode(
+            y=alt.Y("dimension:N", title="Aggregation", sort="-x"),
+            x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+            color=alt.Color(
+                "mean_abs_weight:Q",
+                scale=alt.Scale(scheme="blues"),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("dimension:N", title="Aggregation"),
+                alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+            ],
+        )
+        .properties(width=250, height=200, title="By Aggregation")
+    )
+
+    chart_band = (
+        alt.Chart(df_band)
+        .mark_bar()
+        .encode(
+            y=alt.Y("dimension:N", title="Band", sort="-x"),
+            x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+            color=alt.Color(
+                "mean_abs_weight:Q",
+                scale=alt.Scale(scheme="greens"),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("dimension:N", title="Band"),
+                alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+            ],
+        )
+        .properties(width=250, height=200, title="By Band")
+    )
+
+    chart_year = (
+        alt.Chart(df_year)
+        .mark_bar()
+        .encode(
+            y=alt.Y("dimension:O", title="Year", sort="-x"),
+            x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+            color=alt.Color(
+                "mean_abs_weight:Q",
+                scale=alt.Scale(scheme="oranges"),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("dimension:O", title="Year"),
+                alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+            ],
+        )
+        .properties(width=250, height=200, title="By Year")
+    )
+
+    return chart_agg, chart_band, chart_year
+
+
+def _plot_era5_heatmap(era5_array: xr.DataArray):
+    """Create a heatmap showing ERA5 feature weights across variables and time.
+
+    Args:
+        era5_array: DataArray with dimensions (variable, time) containing feature weights.
+
+    Returns:
+        Altair chart showing the heatmap.
+
+    """
+    # Convert to DataFrame for plotting
+    df = era5_array.to_dataframe(name="weight").reset_index()
+
+    # Create heatmap
+    chart = (
+        alt.Chart(df)
+        .mark_rect()
+        .encode(
+            x=alt.X("time:N", title="Time", sort=None),
+            y=alt.Y("variable:N", title="Variable", sort="-color"),
+            color=alt.Color(
+                "weight:Q",
+                scale=alt.Scale(scheme="redblue", domainMid=0),
+                title="Weight",
+            ),
+            tooltip=[
+                alt.Tooltip("variable:N", title="Variable"),
+                alt.Tooltip("time:N", title="Time"),
+                alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+            ],
+        )
+        .properties(
+            height=400,
+            title="ERA5 Feature Weights Heatmap",
+        )
+    )
+
+    return chart
+
+
+def _plot_era5_summary(era5_array: xr.DataArray):
+    """Create bar charts summarizing ERA5 weights by variable and time.
+
+    Args:
+        era5_array: DataArray with dimensions (variable, time) containing feature weights.
+
+    Returns:
+        Tuple of two Altair charts (by_variable, by_time).
+
+    """
+    # Aggregate by different dimensions
+    by_variable = era5_array.mean(dim="time").to_pandas().abs()
+    by_time = era5_array.mean(dim="variable").to_pandas().abs()
+
+    # Create DataFrames
+    df_variable = pd.DataFrame({"dimension": by_variable.index, "mean_abs_weight": by_variable.to_numpy()})
+    df_time = pd.DataFrame({"dimension": by_time.index, "mean_abs_weight": by_time.to_numpy()})
+
+    # Sort by weight
+    df_variable = df_variable.sort_values("mean_abs_weight", ascending=True)
+    df_time = df_time.sort_values("mean_abs_weight", ascending=True)
+
+    # Create charts with different colors
+    chart_variable = (
+        alt.Chart(df_variable)
+        .mark_bar()
+        .encode(
+            y=alt.Y("dimension:N", title="Variable", sort="-x", axis=alt.Axis(labelLimit=300)),
+            x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+            color=alt.Color(
+                "mean_abs_weight:Q",
+                scale=alt.Scale(scheme="purples"),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("dimension:N", title="Variable"),
+                alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+            ],
+        )
+        .properties(width=400, height=300, title="By Variable")
+    )
+
+    chart_time = (
+        alt.Chart(df_time)
+        .mark_bar()
+        .encode(
+            y=alt.Y("dimension:N", title="Time", sort="-x", axis=alt.Axis(labelLimit=200)),
+            x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+            color=alt.Color(
+                "mean_abs_weight:Q",
+                scale=alt.Scale(scheme="teals"),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("dimension:N", title="Time"),
+                alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+            ],
+        )
+        .properties(width=400, height=300, title="By Time")
+    )
+
+    return chart_variable, chart_time
 
 
 def main():
@@ -138,23 +585,30 @@ def main():
     st.sidebar.header("Configuration")
 
     # Get available result files
-    result_files = get_available_result_files()
+    result_dirs = get_available_result_files()
 
-    if not result_files:
+    if not result_dirs:
         st.error(f"No result files found in {RESULTS_DIR}")
         st.info("Please run a random CV search first to generate results.")
         return
 
-    # File selection
-    file_options = {str(f.parent.name): f for f in result_files}
-    selected_file_name = st.sidebar.selectbox(
-        "Select Result File", options=list(file_options.keys()), help="Choose a search result file to visualize"
+    # Directory selection
+    dir_options = {_parse_results_dir_name(f): f for f in result_dirs}
+    selected_dir_name = st.sidebar.selectbox(
+        "Select Result Directory",
+        options=list(dir_options.keys()),
+        help="Choose a search result directory to visualize",
     )
-    selected_file = file_options[selected_file_name]
+    results_dir = dir_options[selected_dir_name]
 
-    # Load and prepare data
+    # Load and prepare data with default bin width (will be reloaded with custom width later)
     with st.spinner("Loading results..."):
-        results = load_and_prepare_results(selected_file)
+        results = load_and_prepare_results(results_dir / "search_results.parquet", k_bin_width=40)
+        model_state = load_and_prepare_model_state(results_dir / "best_estimator_state.nc")
+        n_features = model_state.sizes["feature"]
+        model_state["feature_weights"] *= n_features
+        embedding_feature_array = extract_embedding_features(model_state)
+        era5_feature_array = extract_era5_features(model_state)
 
     st.sidebar.success(f"Loaded {len(results)} results")
 
@@ -162,11 +616,6 @@ def main():
     available_metrics = ["accuracy", "recall", "precision", "f1", "jaccard"]
     selected_metric = st.sidebar.selectbox(
         "Select Metric", options=available_metrics, help="Choose which metric to visualize"
-    )
-
-    # Percentile normalization option
-    use_percentile = st.sidebar.checkbox(
-        "Use Percentile Normalization", value=True, help="Apply percentile-based color normalization to plots"
     )
 
     # Display some basic statistics
@@ -186,50 +635,235 @@ def main():
     with st.expander("Best Parameters"):
         best_idx = results[f"mean_test_{selected_metric}"].idxmax()
         best_params = results.loc[best_idx, ["initial_K", "eps_cl", "eps_e", f"mean_test_{selected_metric}"]]
-        st.dataframe(best_params.to_frame().T, use_container_width=True)
+        st.dataframe(best_params.to_frame().T, width="content")
 
-    # Main plots
-    st.header(f"Visualization for {selected_metric.capitalize()}")
+    # Create tabs for different visualizations
+    tab1, tab2 = st.tabs(["Search Results", "Model State"])
 
-    # K-binned plots
-    st.subheader("K-Binned Parameter Space (Mean)")
-    with st.spinner("Generating mean plot..."):
-        if use_percentile:
-            fig1 = _plot_k_binned(results, f"mean_test_{selected_metric}", vmin_percentile=50)
+    with tab1:
+        # Main plots
+        st.header(f"Visualization for {selected_metric.capitalize()}")
+
+        # K-binned plot configuration
+        col_toggle, col_slider = st.columns([1, 1])
+
+        with col_toggle:
+            # Percentile normalization toggle for K-binned plots
+            use_percentile = st.toggle(
+                "Use Percentile Normalization",
+                value=True,
+                help="Apply percentile-based color normalization to K-binned parameter space plots",
+            )
+
+        with col_slider:
+            # Bin width slider for K-binned plots
+            k_min = int(results["initial_K"].min())
+            k_max = int(results["initial_K"].max())
+            k_range = k_max - k_min
+
+            k_bin_width = st.slider(
+                "Initial K Bin Width",
+                min_value=10,
+                max_value=max(100, k_range // 2),
+                value=40,
+                step=10,
+                help=f"Width of bins for initial_K facets (range: {k_min}-{k_max})",
+            )
+
+        # Show estimated number of bins
+        estimated_bins = int(np.ceil(k_range / k_bin_width))
+        st.caption(f"Creating approximately {estimated_bins} bins for initial_K")
+
+        # Reload data if bin width changed from default
+        if k_bin_width != 40:
+            with st.spinner("Re-binning data..."):
+                results = load_and_prepare_results(results_dir / "search_results.parquet", k_bin_width=k_bin_width)
+
+        # K-binned plots
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.subheader("K-Binned Parameter Space (Mean)")
+            with st.spinner("Generating mean plot..."):
+                if use_percentile:
+                    chart1 = _plot_k_binned(results, f"mean_test_{selected_metric}", vmin_percentile=50)
+                else:
+                    chart1 = _plot_k_binned(results, f"mean_test_{selected_metric}")
+                st.altair_chart(chart1, use_container_width=True)
+
+        with col2:
+            st.subheader("K-Binned Parameter Space (Std)")
+            with st.spinner("Generating std plot..."):
+                if use_percentile:
+                    chart2 = _plot_k_binned(results, f"std_test_{selected_metric}", vmax_percentile=50)
+                else:
+                    chart2 = _plot_k_binned(results, f"std_test_{selected_metric}")
+                st.altair_chart(chart2, use_container_width=True)
+
+        # Epsilon-binned plots
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.subheader("K vs eps_cl")
+            with st.spinner("Generating eps_cl plot..."):
+                chart3 = _plot_eps_binned(results, "eps_cl", f"mean_test_{selected_metric}")
+                st.altair_chart(chart3, use_container_width=True)
+
+        with col2:
+            st.subheader("K vs eps_e")
+            with st.spinner("Generating eps_e plot..."):
+                chart4 = _plot_eps_binned(results, "eps_e", f"mean_test_{selected_metric}")
+                st.altair_chart(chart4, use_container_width=True)
+
+        # Optional: Raw data table
+        with st.expander("View Raw Results Data"):
+            st.dataframe(results, width="stretch")
+
+    with tab2:
+        # Model state visualization
+        st.header("Best Estimator Model State")
+
+        # Show basic model state info
+        with st.expander("Model State Information"):
+            st.write(f"**Variables:** {list(model_state.data_vars)}")
+            st.write(f"**Dimensions:** {dict(model_state.sizes)}")
+            st.write(f"**Coordinates:** {list(model_state.coords)}")
+
+            # Show statistics
+            st.write("**Feature Weight Statistics:**")
+            feature_weights = model_state["feature_weights"].to_pandas()
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("Mean Weight", f"{feature_weights.mean():.4f}")
+            with col2:
+                st.metric("Max Weight", f"{feature_weights.max():.4f}")
+            with col3:
+                st.metric("Total Features", len(feature_weights))
+
+        # Feature importance plot
+        st.subheader("Feature Importance")
+        st.markdown("The most important features based on learned feature weights from the best estimator.")
+
+        # Slider to control number of features to display
+        top_n = st.slider(
+            "Number of top features to display",
+            min_value=5,
+            max_value=50,
+            value=10,
+            step=5,
+            help="Select how many of the most important features to visualize",
+        )
+
+        with st.spinner("Generating feature importance plot..."):
+            feature_chart = _plot_top_features(model_state, top_n=top_n)
+            st.altair_chart(feature_chart, use_container_width=True)
+
+        st.markdown(
+            """
+            **Interpretation:**
+            - **Magnitude**: Larger absolute values indicate more important features
+            """
+        )
+
+        # Embedding features analysis (if present)
+        if embedding_feature_array is not None:
+            st.subheader("Embedding Feature Analysis")
+            st.markdown(
+                """
+                Analysis of embedding features showing which aggregations, bands, and years
+                are most important for the model predictions.
+                """
+            )
+
+            # Summary bar charts
+            st.markdown("### Importance by Dimension")
+            with st.spinner("Generating dimension summaries..."):
+                chart_agg, chart_band, chart_year = _plot_embedding_aggregation_summary(embedding_feature_array)
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.altair_chart(chart_agg, use_container_width=True)
+                with col2:
+                    st.altair_chart(chart_band, use_container_width=True)
+                with col3:
+                    st.altair_chart(chart_year, use_container_width=True)
+
+            # Detailed heatmap
+            st.markdown("### Detailed Heatmap by Aggregation")
+            st.markdown("Shows the weight of each band-year combination for each aggregation type.")
+            with st.spinner("Generating heatmap..."):
+                heatmap_chart = _plot_embedding_heatmap(embedding_feature_array)
+                st.altair_chart(heatmap_chart, use_container_width=True)
+
+            # Statistics
+            with st.expander("Embedding Feature Statistics"):
+                st.write("**Overall Statistics:**")
+                n_emb_features = embedding_feature_array.size
+                mean_weight = float(embedding_feature_array.mean().values)
+                max_weight = float(embedding_feature_array.max().values)
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("Total Embedding Features", n_emb_features)
+                with col2:
+                    st.metric("Mean Weight", f"{mean_weight:.4f}")
+                with col3:
+                    st.metric("Max Weight", f"{max_weight:.4f}")
+
+                # Show top embedding features
+                st.write("**Top 10 Embedding Features:**")
+                emb_df = embedding_feature_array.to_dataframe(name="weight").reset_index()
+                top_emb = emb_df.nlargest(10, "weight")[["agg", "band", "year", "weight"]]
+                st.dataframe(top_emb, width="stretch")
         else:
-            fig1 = _plot_k_binned(results, f"mean_test_{selected_metric}")
-        st.pyplot(fig1.figure)
-        plt.close()
+            st.info("No embedding features found in this model.")
 
-    st.subheader("K-Binned Parameter Space (Std)")
-    with st.spinner("Generating std plot..."):
-        if use_percentile:
-            fig2 = _plot_k_binned(results, f"std_test_{selected_metric}", vmax_percentile=50)
+        # ERA5 features analysis (if present)
+        if era5_feature_array is not None:
+            st.subheader("ERA5 Feature Analysis")
+            st.markdown(
+                """
+                Analysis of ERA5 climate features showing which variables and time periods
+                are most important for the model predictions.
+                """
+            )
+
+            # Summary bar charts
+            st.markdown("### Importance by Dimension")
+            with st.spinner("Generating ERA5 dimension summaries..."):
+                chart_variable, chart_time = _plot_era5_summary(era5_feature_array)
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.altair_chart(chart_variable, use_container_width=True)
+                with col2:
+                    st.altair_chart(chart_time, use_container_width=True)
+
+            # Detailed heatmap
+            st.markdown("### Detailed Heatmap")
+            st.markdown("Shows the weight of each variable-time combination.")
+            with st.spinner("Generating ERA5 heatmap..."):
+                era5_heatmap_chart = _plot_era5_heatmap(era5_feature_array)
+                st.altair_chart(era5_heatmap_chart, use_container_width=True)
+
+            # Statistics
+            with st.expander("ERA5 Feature Statistics"):
+                st.write("**Overall Statistics:**")
+                n_era5_features = era5_feature_array.size
+                mean_weight = float(era5_feature_array.mean().values)
+                max_weight = float(era5_feature_array.max().values)
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("Total ERA5 Features", n_era5_features)
+                with col2:
+                    st.metric("Mean Weight", f"{mean_weight:.4f}")
+                with col3:
+                    st.metric("Max Weight", f"{max_weight:.4f}")
+
+                # Show top ERA5 features
+                st.write("**Top 10 ERA5 Features:**")
+                era5_df = era5_feature_array.to_dataframe(name="weight").reset_index()
+                top_era5 = era5_df.nlargest(10, "weight")[["variable", "time", "weight"]]
+                st.dataframe(top_era5, width="stretch")
         else:
-            fig2 = _plot_k_binned(results, f"std_test_{selected_metric}")
-        st.pyplot(fig2.figure)
-        plt.close()
-
-    # Epsilon-binned plots
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("K vs eps_cl")
-        with st.spinner("Generating eps_cl plot..."):
-            fig3 = _plot_eps_binned(results, "eps_cl", f"mean_test_{selected_metric}")
-            st.pyplot(fig3.figure)
-            plt.close()
-
-    with col2:
-        st.subheader("K vs eps_e")
-        with st.spinner("Generating eps_e plot..."):
-            fig4 = _plot_eps_binned(results, "eps_e", f"mean_test_{selected_metric}")
-            st.pyplot(fig4.figure)
-            plt.close()
-
-    # Optional: Raw data table
-    with st.expander("View Raw Results Data"):
-        st.dataframe(results, use_container_width=True)
+            st.info("No ERA5 features found in this model.")
 
 
 if __name__ == "__main__":
