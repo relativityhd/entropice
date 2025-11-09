@@ -90,6 +90,6 @@ def get_train_dataset_file(grid: Literal["hex", "healpix"], level: int) -> Path:
 def get_cv_results_dir(name: str, grid: Literal["hex", "healpix"], level: int) -> Path:
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    results_dir = RESULTS_DIR / f"{gridname}_{name}_cv{now}"
+    results_dir = RESULTS_DIR / f"{gridname}_{name}_cv{now}_binary"
     results_dir.mkdir(parents=True, exist_ok=True)
     return results_dir
