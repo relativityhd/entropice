@@ -18,13 +18,14 @@ pretty.install()
 set_config(array_api_dispatch=True)
 
 
-def predict_proba(grid: Literal["hex", "healpix"], level: int, clf: ESPAClassifier):
+def predict_proba(grid: Literal["hex", "healpix"], level: int, clf: ESPAClassifier, classes: list) -> gpd.GeoDataFrame:
     """Get predicted probabilities for each cell.
 
     Args:
         grid (Literal["hex", "healpix"]): The grid type to use.
         level (int): The grid level to use.
         clf (ESPAClassifier): The trained classifier to use for predictions.
+        classes (list): List of class names.
 
     Returns:
         list: A list of predicted probabilities for each cell.
@@ -46,11 +47,11 @@ def predict_proba(grid: Literal["hex", "healpix"], level: int, clf: ESPAClassifi
         cell_geoms = batch.loc[X_batch.index, "geometry"].to_numpy()
         X_batch = X_batch.to_numpy(dtype="float32")
         X_batch = torch.asarray(X_batch, device=0)
-        batch_preds = clf.predict_proba(X_batch)[:, 1].cpu().numpy()
+        batch_preds = clf.predict(X_batch).cpu().numpy()
         batch_preds = gpd.GeoDataFrame(
             {
                 "cell_id": cell_ids,
-                "predicted_proba": batch_preds,
+                "predicted_class": [classes[i] for i in batch_preds],
                 "geometry": cell_geoms,
             },
             crs="epsg:3413",
