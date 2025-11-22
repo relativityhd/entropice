@@ -30,6 +30,8 @@ ee.Initialize(project="ee-tobias-hoelzer")
 
 cli = cyclopts.App(name="alpha-earth")
 
+# 7454521782,230147807,10000000.
+
 
 @cli.command()
 def download(grid: Literal["hex", "healpix"], level: int):
@@ -60,6 +62,8 @@ def download(grid: Literal["hex", "healpix"], level: int):
                 .combine(ee.Reducer.mean(), sharedInputs=True)
                 .combine(ee.Reducer.percentile([1, 5, 25, 75, 95, 99]), sharedInputs=True),
                 geometry=geom,
+                scale=10,
+                bestEffort=True,
             )
             # Add mean embedding values as properties to the feature
             return feature.set(mean_dict)
@@ -85,7 +89,7 @@ def download(grid: Literal["hex", "healpix"], level: int):
 
         # Combine all batch results
         df = pd.concat(all_results, ignore_index=True)
-        embeddings_on_grid = grid.merge(df[[*bands, "cell_id"]], on="cell_id", how="left")
+        embeddings_on_grid = grid_gdf.merge(df[[*bands, "cell_id"]], on="cell_id", how="left")
         embeddings_file = get_annual_embeddings_file(grid, level, year)
         embeddings_on_grid.to_parquet(embeddings_file)
         print(f"Saved embeddings for year {year} to {embeddings_file}.")

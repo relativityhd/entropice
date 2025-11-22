@@ -36,7 +36,7 @@ def predict_proba(grid: Literal["hex", "healpix"], level: int, clf: ESPAClassifi
     print(f"Predicting probabilities for {len(data)} cells...")
 
     # Predict in batches to avoid memory issues
-    batch_size = 100_000
+    batch_size = 10_000
     preds = []
     for i in range(0, len(data), batch_size):
         batch = data.iloc[i : i + batch_size]
@@ -45,7 +45,7 @@ def predict_proba(grid: Literal["hex", "healpix"], level: int, clf: ESPAClassifi
         X_batch = batch.drop(columns=cols_to_drop).dropna()
         cell_ids = batch.loc[X_batch.index, "cell_id"].to_numpy()
         cell_geoms = batch.loc[X_batch.index, "geometry"].to_numpy()
-        X_batch = X_batch.to_numpy(dtype="float32")
+        X_batch = X_batch.to_numpy(dtype="float64")
         X_batch = torch.asarray(X_batch, device=0)
         batch_preds = clf.predict(X_batch).cpu().numpy()
         batch_preds = gpd.GeoDataFrame(

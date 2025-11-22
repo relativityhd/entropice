@@ -71,6 +71,10 @@ def extract_darts_rts(grid: Literal["hex", "healpix"], level: int):
     darts_counts = grid_gdf[darts_counts_columns]
     grid_gdf["darts_rts_count"] = darts_counts.dropna(axis=0, how="all").sum(axis=1)
 
+    darts_density_columns = [c for c in grid_gdf.columns if c.startswith("darts_") and c.endswith("_rts_density")]
+    darts_density = grid_gdf[darts_density_columns]
+    grid_gdf["darts_rts_density"] = darts_density.dropna(axis=0, how="all").max(axis=1)
+
     output_path = get_darts_rts_file(grid, level)
     grid_gdf.to_parquet(output_path)
     print(f"Saved RTS labels to {output_path}")

@@ -4,6 +4,7 @@ Author: Tobias Hölzer
 Date: 09. June 2025
 """
 
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Literal
 
 import cartopy.crs as ccrs
@@ -16,8 +17,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 import xdggs
-import xvec  # noqa: F401
+import xvec
 from rich import pretty, print, traceback
+from rich.progress import track
 from shapely.geometry import Polygon
 from shapely.ops import transform
 from stopuhr import stopwatch
@@ -64,6 +66,24 @@ def get_cell_ids(grid: Literal["hex", "healpix"], level: int):
     return cell_ids
 
 
+def _get_cell_polygon(hex0_cell, resolution: int) -> tuple[list[Polygon], list[str], list[float]]:
+    hex_batch = []
+    hex_id_batch = []
+    hex_area_batch = []
+
+    hex_cells = h3.cell_to_children(hex0_cell, resolution)
+
+    for hex_id in hex_cells:
+        boundary_coords = h3.cell_to_boundary(hex_id)
+        hex_polygon = Polygon(boundary_coords)
+        hex_polygon = transform(lambda x, y: (y, x), hex_polygon)  # Convert from (lat, lon) to (lon, lat)
+        hex_area = h3.cell_area(hex_id, unit="km^2")
+        hex_batch.append(hex_polygon)
+        hex_id_batch.append(hex_id)
+        hex_area_batch.append(hex_area)
+    return hex_batch, hex_id_batch, hex_area_batch
+
+
 @stopwatch("Create a global hex grid")
 def create_global_hex_grid(resolution):
     """Create a global hexagonal grid using H3.
@@ -76,30 +96,44 @@ def create_global_hex_grid(resolution):
 
     """
     # Generate hexagons
+    # For resolutions >=5, use multiprocessing to speed up the process
     hex0_cells = h3.get_res0_cells()
-
-    if resolution > 0:
-        hex_cells = []
-        for hex0_cell in hex0_cells:
-            hex_cells.extend(h3.cell_to_children(hex0_cell, resolution))
-
-    else:
-        hex_cells = hex0_cells
 
     # Initialize lists to store hex information
     hex_list = []
     hex_id_list = []
     hex_area_list = []
 
-    # Convert each hex ID to a polygon
-    for hex_id in hex_cells:
-        boundary_coords = h3.cell_to_boundary(hex_id)
-        hex_polygon = Polygon(boundary_coords)
-        hex_polygon = transform(lambda x, y: (y, x), hex_polygon)  # Convert from (lat, lon) to (lon, lat)
-        hex_area = h3.cell_area(hex_id, unit="km^2")
-        hex_list.append(hex_polygon)
-        hex_id_list.append(hex_id)
-        hex_area_list.append(hex_area)
+    if resolution >= 5:
+        with ProcessPoolExecutor(max_workers=20) as executor:
+            future_to_hex = {
+                executor.submit(_get_cell_polygon, hex0_cell, resolution): hex0_cell for hex0_cell in hex0_cells
+            }
+            for future in track(
+                as_completed(future_to_hex), description="Creating hex polygons...", total=len(hex0_cells)
+            ):
+                hex_batch, hex_id_batch, hex_area_batch = future.result()
+                hex_list.extend(hex_batch)
+                hex_id_list.extend(hex_id_batch)
+                hex_area_list.extend(hex_area_batch)
+    else:
+        if resolution > 0:
+            hex_cells = []
+            for hex0_cell in track(hex0_cells, description="Generating hex ids...", total=len(hex0_cells)):
+                hex_cells.extend(h3.cell_to_children(hex0_cell, resolution))
+
+        else:
+            hex_cells = hex0_cells
+
+        # Convert each hex ID to a polygon
+        for hex_id in track(hex_cells, description="Creating hex polygons...", total=len(hex_cells)):
+            boundary_coords = h3.cell_to_boundary(hex_id)
+            hex_polygon = Polygon(boundary_coords)
+            hex_polygon = transform(lambda x, y: (y, x), hex_polygon)  # Convert from (lat, lon) to (lon, lat)
+            hex_area = h3.cell_area(hex_id, unit="km^2")
+            hex_list.append(hex_polygon)
+            hex_id_list.append(hex_id)
+            hex_area_list.append(hex_area)
 
     # Create GeoDataFrame
     grid = gpd.GeoDataFrame({"cell_id": hex_id_list, "cell_area": hex_area_list, "geometry": hex_list}, crs="EPSG:4326")

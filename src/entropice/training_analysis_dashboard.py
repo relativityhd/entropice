@@ -111,7 +111,10 @@ def get_available_result_files() -> list[Path]:
         if result_file.exists() and state_file.exists() and preds_file.exists() and settings_file.exists():
             result_files.append(search_dir)
 
-    return sorted(result_files, reverse=True)  # Most recent first
+    def _key_func(path: Path):
+        return path.stat().st_mtime
+
+    return sorted(result_files, key=_key_func, reverse=True)  # Most recent first
 
 
 def load_and_prepare_results(file_path: Path, settings: dict, k_bin_width: int = 40) -> pd.DataFrame:

@@ -27,6 +27,8 @@ WATERMASK_DIR.mkdir(parents=True, exist_ok=True)
 TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
+arcticdem_store = DATA_DIR / "arcticdem32m.icechunk.zarr"
+
 watermask_file = WATERMASK_DIR / "simplified_water_polygons.shp"
 
 dartsl2_file = DARTS_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
