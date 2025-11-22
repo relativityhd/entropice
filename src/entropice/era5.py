@@ -1,4 +1,4 @@
-# ruff: noqa: PD003, PD011
+# ruff: noqa: PD003
 """Download and preprocess ERA5 data.
 
 Variables of Interest:
@@ -79,7 +79,6 @@ Date: June to October 2025
 
 import cProfile
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Literal
 
 import cyclopts
@@ -88,18 +87,15 @@ import numpy as np
 import odc.geo
 import odc.geo.xr
 import pandas as pd
-import shapely
-import shapely.ops
 import ultraplot as uplt
 import xarray as xr
 import xdggs
 import xvec
 from rich import pretty, print, traceback
-from rich.progress import track
-from shapely.geometry import LineString, Polygon
 from stopuhr import stopwatch
 
 from entropice import codecs, grids, watermask
+from entropice.aggregators import _Aggregations, aggregate_raster_into_grid
 from entropice.paths import FIGURES_DIR, get_era5_stores
 from entropice.xvec import to_xvec
 
@@ -647,143 +643,8 @@ def viz(
 # ===========================
 
 
-def _crosses_antimeridian(geom: Polygon) -> bool:
-    coords = shapely.get_coordinates(geom)
-    crosses_any_meridian = (coords[:, 0] > 0).any() and (coords[:, 0] < 0).any()
-    return crosses_any_meridian and abs(coords[:, 0]).max() > 90
-
-
-def _split_antimeridian_cell(geom: Polygon) -> list[Polygon]:
-    # Assumes that it is a antimeridian hex
-    coords = shapely.get_coordinates(geom)
-    for i in range(coords.shape[0]):
-        if coords[i, 0] < 0:
-            coords[i, 0] += 360
-    geom = Polygon(coords)
-    antimeridian = LineString([[180, -90], [180, 90]])
-    polys = shapely.ops.split(geom, antimeridian)
-    return list(polys.geoms)
-
-
-def _check_geom(geobox: odc.geo.geobox.GeoBox, geom: odc.geo.Geometry) -> bool:
-    enclosing = geobox.enclosing(geom)
-    x, y = enclosing.shape
-    if x <= 1 or y <= 1:
-        return False
-    roi: tuple[slice, slice] = geobox.overlap_roi(enclosing)
-    roix, roiy = roi
-    return (roix.stop - roix.start) > 1 and (roiy.stop - roiy.start) > 1
-
-
-@stopwatch("Getting corrected geometries", log=False)
-def _get_corrected_geoms(inp: tuple[Polygon, odc.geo.geobox.GeoBox]) -> list[odc.geo.Geometry]:
-    """Get corrected geometries for antimeridian-crossing polygons.
-
-    Args:
-        geom (Polygon): Input polygon geometry.
-        gbox (odc.geo.geobox.GeoBox): GeoBox for spatial reference.
-
-    Returns:
-        list[odc.geo.Geometry]: List of corrected, georeferenced geometries.
-
-    """
-    geom, gbox = inp
-    # cell.geometry is a shapely Polygon
-    if not _crosses_antimeridian(geom):
-        geoms = [geom]
-    # Split geometry in case it crossed antimeridian
-    else:
-        geoms = _split_antimeridian_cell(geom)
-
-    geoms = [odc.geo.Geometry(g, crs="epsg:4326") for g in geoms]
-    geoms = list(filter(lambda g: _check_geom(gbox, g), geoms))
-    return geoms
-
-
 def _correct_longs(ds: xr.Dataset) -> xr.Dataset:
     return ds.assign_coords(longitude=(((ds.longitude + 180) % 360) - 180)).sortby("longitude")
-
-
-@stopwatch("Extracting cell data", log=False)
-def _extract_cell_data(ds, geom):
-    cropped = ds.odc.crop(geom).drop_vars("spatial_ref")
-    with np.errstate(divide="ignore", invalid="ignore"):
-        cell_data = cropped.mean(["latitude", "longitude"])
-    return {var: cell_data[var].values for var in cell_data.data_vars}
-
-
-@stopwatch("Extracting split cell data", log=False)
-def _extract_split_cell_data(dss: xr.Dataset, geoms):
-    parts: list[xr.Dataset] = [ds.odc.crop(geom).drop_vars("spatial_ref") for ds, geom in zip(dss, geoms)]
-    partial_counts = [part.notnull().sum(dim=["latitude", "longitude"]) for part in parts]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        partial_means = [part.sum(["latitude", "longitude"]) for part in parts]
-    n = xr.concat(partial_counts, dim="part").sum("part")
-    cell_data = xr.concat(partial_means, dim="part").sum("part") / n
-    return {var: cell_data[var].values for var in cell_data.data_vars}
-
-
-@stopwatch("Aligning data")
-def _align_data(cell_geometries: list[list[odc.geo.Geometry]], unaligned: xr.Dataset) -> dict[str, np.ndarray]:
-    # Persist the dataset, as all the operations here MUST NOT be lazy
-    unaligned = unaligned.load()
-
-    data = {
-        var: np.full((len(cell_geometries), len(unaligned.time)), np.nan, dtype=np.float32)
-        for var in unaligned.data_vars
-    }
-    with ProcessPoolExecutor(max_workers=10) as executor:
-        futures = {}
-        for i, geoms in track(
-            enumerate(cell_geometries), total=len(cell_geometries), description="Submitting cell extraction tasks..."
-        ):
-            if len(geoms) == 0:
-                continue
-            elif len(geoms) == 1:
-                geom = geoms[0]
-                # Reduce the amount of data needed to be sent to the worker
-                # Since we dont mask the data, only isel operations are done here
-                # Thus, to properly extract the subset, another masked crop needs to be done in the worker
-                unaligned_subset = unaligned.odc.crop(geom, apply_mask=False)
-                futures[executor.submit(_extract_cell_data, unaligned_subset, geom)] = i
-            else:
-                # Same as above but for multiple parts
-                unaligned_subsets = [unaligned.odc.crop(geom, apply_mask=False) for geom in geoms]
-                futures[executor.submit(_extract_split_cell_data, unaligned_subsets, geoms)] = i
-
-        for future in track(
-            as_completed(futures), total=len(futures), description="Spatially aggregating ERA5 data..."
-        ):
-            i = futures[future]
-            cell_data = future.result()
-            for var in unaligned.data_vars:
-                data[var][i, :] = cell_data[var]
-    return data
-
-
-@stopwatch("Creating aligned dataset", log=False)
-def _create_aligned(
-    ds: xr.Dataset, data: dict[str, np.ndarray], grid: Literal["hex", "healpix"], level: int
-) -> xr.Dataset:
-    cell_ids = grids.get_cell_ids(grid, level)
-    data_vars = {var: (["cell_ids", "time"], values) for var, values in data.items()}
-    aligned = xr.Dataset(
-        data_vars,
-        coords={"cell_ids": cell_ids, "time": ds.time},
-    )
-    gridinfo = {
-        "grid_name": "h3" if grid == "hex" else grid,
-        "level": level,
-    }
-    if grid == "healpix":
-        gridinfo["indexing_scheme"] = "nested"
-    aligned.cell_ids.attrs = gridinfo
-    for var in ds.data_vars:
-        aligned[var].attrs = ds[var].attrs
-
-    aligned = aligned.chunk({"cell_ids": min(len(aligned.cell_ids), 10000), "time": len(aligned.time)})
-    aligned = xdggs.decode(aligned)
-    return aligned
 
 
 @cli.command
@@ -816,18 +677,28 @@ def spatial_agg(
             assert unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {unaligned.odc.crs}"
             unaligned = _correct_longs(unaligned)
 
-        with stopwatch("Precomputing cell geometries"):
-            with ProcessPoolExecutor(max_workers=20) as executor:
-                cell_geometries = list(
-                    executor.map(
-                        _get_corrected_geoms,
-                        [(row.geometry, unaligned.odc.geobox) for _, row in grid_gdf.iterrows()],
-                    )
-                )
+        # with stopwatch("Precomputing cell geometries"):
+        #    with ProcessPoolExecutor(max_workers=20) as executor:
+        #        cell_geometries = list(
+        #            executor.map(
+        #                _get_corrected_geoms,
+        #                [(row.geometry, unaligned.odc.geobox) for _, row in grid_gdf.iterrows()],
+        #            )
+        #        )
+        # data = _align_data(cell_geometries, unaligned)
+        # aggregated = _create_aligned(unaligned, data, grid, level)
 
-        data = _align_data(cell_geometries, unaligned)
+        aggregations = _Aggregations(
+            mean=True,
+            sum=False,
+            std=True,
+            min=True,
+            max=True,
+            quantiles=[0.01, 0.05, 0.25, 0.75, 0.95, 0.99],
+        )
+        aggregated = aggregate_raster_into_grid(unaligned, grid_gdf, aggregations, grid, level)
 
-        aggregated = _create_aligned(unaligned, data, grid, level)
+        aggregated = aggregated.chunk({"cell_ids": min(len(aggregated.cell_ids), 10000), "time": len(aggregated.time)})
         store = get_era5_stores(agg, grid, level)
         with stopwatch(f"Saving spatially aggregated {agg} ERA5 data to {store}"):
             aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))

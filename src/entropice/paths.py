@@ -13,6 +13,7 @@ GRIDS_DIR = DATA_DIR / "grids"
 FIGURES_DIR = Path("figures")
 DARTS_DIR = DATA_DIR / "darts"
 ERA5_DIR = DATA_DIR / "era5"
+ARCTICDEM_DIR = DATA_DIR / "arcticdem"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
 WATERMASK_DIR = DATA_DIR / "watermask"
 TRAINING_DIR = DATA_DIR / "training"
@@ -22,12 +23,12 @@ GRIDS_DIR.mkdir(parents=True, exist_ok=True)
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 DARTS_DIR.mkdir(parents=True, exist_ok=True)
 ERA5_DIR.mkdir(parents=True, exist_ok=True)
+ARCTICDEM_DIR.mkdir(parents=True, exist_ok=True)
 EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
 WATERMASK_DIR.mkdir(parents=True, exist_ok=True)
 TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-arcticdem_store = DATA_DIR / "arcticdem32m.icechunk.zarr"
 
 watermask_file = WATERMASK_DIR / "simplified_water_polygons.shp"
 
@@ -80,6 +81,17 @@ def get_era5_stores(
 
     gridname = _get_gridname(grid, level)
     aligned_path = ERA5_DIR / f"{gridname}_{agg}_climate.zarr"
+    return aligned_path
+
+
+def get_arcticdem_stores(
+    grid: Literal["hex", "healpix"] | None = None,
+    level: int | None = None,
+):
+    if grid is None or level is None:
+        return DATA_DIR / "arcticdem32m.icechunk.zarr"
+    gridname = _get_gridname(grid, level)
+    aligned_path = ARCTICDEM_DIR / f"{gridname}_dem.zarr"
     return aligned_path
 
 

@@ -1,6 +1,7 @@
 import datetime
 from dataclasses import dataclass
 from math import ceil
+from typing import Literal
 
 import cupy as cp
 import cupy_xarray
@@ -12,6 +13,7 @@ import icechunk.xarray
 import numpy as np
 import smart_geocubes
 import xarray as xr
+import xdggs
 import xrspatial
 import zarr
 from cupyx.scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt
@@ -22,7 +24,9 @@ from xrspatial.curvature import _run_cupy as curvature_cupy
 from xrspatial.slope import _run_cupy as slope_cupy
 from zarr.codecs import BloscCodec
 
-from entropice.paths import arcticdem_store
+from entropice import codecs, grids, watermask
+from entropice.aggregators import _Aggregations, aggregate_raster_into_grid
+from entropice.paths import get_arcticdem_stores
 
 traceback.install(show_locals=True, suppress=[cyclopts])
 pretty.install()
@@ -34,6 +38,7 @@ cli = cyclopts.App(name="arcticdem")
 
 @cli.command()
 def download():
+    arcticdem_store = get_arcticdem_stores()
     adem = smart_geocubes.ArcticDEM32m(arcticdem_store)
     adem.create(exists_ok=True)
     with stopwatch("Download ArcticDEM data"):
@@ -172,7 +177,7 @@ def _enrich_chunk(chunk: np.array, x: np.array, y: np.array, block_info=None) ->
     tpi_large = tpi_cupy(chunk, large_kernels)
     # Slope
     slope = slope_cupy(chunk, res, res)
-    # Aspect
+    # Aspect & correction
     aspect = aspect_cupy(chunk)
     xx, yy = _get_xy_chunk(chunk, x, y, block_info)
     aspect_correction = cp.arctan2(yy, xx) * (180 / cp.pi) + 90
@@ -235,12 +240,6 @@ def _enrich(terrain: xr.DataArray):
     enriched_da = dask.array.map_overlap(
         _enrich_chunk,
         terrain.data,
-        # dask.array.from_array(terrain.y.data.reshape(-1, 1), chunks=(terrain.data.chunks[0][0], 3600)).repeat(
-        #    terrain.x.size, axis=1
-        # ),
-        # dask.array.from_array(terrain.x.data.reshape(1, -1), chunks=(3600, terrain.data.chunks[1][0])).repeat(
-        #    terrain.y.size, axis=0
-        # ),
         x=terrain.x.to_numpy(),
         y=terrain.y.to_numpy(),
         depth=15,  # large_kernels.size_px
@@ -273,14 +272,13 @@ def enrich():
         print(client)
         print(client.dashboard_link)
 
+        arcticdem_store = get_arcticdem_stores()
         accessor = smart_geocubes.ArcticDEM32m(arcticdem_store)
 
         # Garbage collect from previous runs
         accessor.repo.garbage_collect(datetime.datetime.now(datetime.UTC))
 
         adem = accessor.open_xarray()
-        # session = adem.repo.readonly_session("main")
-        # adem = xr.open_zarr(session.store, mask_and_scale=False, consolidated=False).set_coords("spatial_ref")
         del adem.y.attrs["_FillValue"]
         del adem.x.attrs["_FillValue"]
         enriched, new_features = _enrich(adem.dem)
@@ -289,10 +287,9 @@ def enrich():
             adem[feature] = enriched.sel(feature=feature)
         print(adem[new_features])
         # subset = adem[new_features].isel(x=slice(190800, 220000), y=slice(61200, 100000))
-        encodings = {feature: {"compressors": [BloscCodec(clevel=5)]} for feature in new_features}
-        # subset.to_zarr("test2.zarr", mode="w", encoding=encodings)
 
         session = accessor.repo.writable_session("main")
+        encodings = {feature: {"compressors": [BloscCodec(clevel=5)]} for feature in new_features}
         icechunk.xarray.to_icechunk(
             adem[new_features],
             session,
@@ -302,6 +299,33 @@ def enrich():
         session.commit("Add terrain features: TPI, slope, aspect, curvature, TRI, ruggedness")
 
     print("Enrichment complete.")
+
+
+@cli.command()
+def aggregate(grid: Literal["hex", "healpix"], level: int):
+    with stopwatch(f"Loading {grid} grid at level {level}"):
+        grid_gdf = grids.open(grid, level)
+        # ? Mask out water, since we don't want to aggregate over oceans
+        grid_gdf = watermask.clip_grid(grid_gdf)
+
+    arcticdem_store = get_arcticdem_stores()
+    accessor = smart_geocubes.ArcticDEM32m(arcticdem_store)
+    adem = accessor.open_xarray()
+    assert {"x", "y"} == set(adem.dims)
+    assert adem.odc.crs == "EPSG:3413"
+
+    aggregations = _Aggregations(
+        mean=True,
+        sum=False,
+        std=True,
+        min=True,
+        max=True,
+        quantiles=[0.01, 0.05, 0.25, 0.75, 0.95, 0.99],
+    )
+    aggregated = aggregate_raster_into_grid(adem, grid_gdf, aggregations, grid, level)
+    store = get_arcticdem_stores(grid, level)
+    with stopwatch(f"Saving spatially aggregated ArcticDEM data to {store}"):
+        aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))
 
 
 if __name__ == "__main__":
