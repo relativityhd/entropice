@@ -1,4 +1,5 @@
 import datetime
+import multiprocessing as mp
 from dataclasses import dataclass
 from math import ceil
 from typing import Literal
@@ -9,6 +10,7 @@ import cupyx.scipy.signal
 import cyclopts
 import dask.array
 import dask.distributed as dd
+import icechunk
 import icechunk.xarray
 import numpy as np
 import smart_geocubes
@@ -301,18 +303,23 @@ def enrich():
     print("Enrichment complete.")
 
 
-@cli.command()
-def aggregate(grid: Literal["hex", "healpix"], level: int):
-    with stopwatch(f"Loading {grid} grid at level {level}"):
-        grid_gdf = grids.open(grid, level)
-        # ? Mask out water, since we don't want to aggregate over oceans
-        grid_gdf = watermask.clip_grid(grid_gdf)
-
+def _open_adem():
     arcticdem_store = get_arcticdem_stores()
     accessor = smart_geocubes.ArcticDEM32m(arcticdem_store)
     adem = accessor.open_xarray()
     assert {"x", "y"} == set(adem.dims)
     assert adem.odc.crs == "EPSG:3413"
+    return adem
+
+
+@cli.command()
+def aggregate(grid: Literal["hex", "healpix"], level: int, max_workers: int = 20):
+    mp.set_start_method("forkserver", force=True)
+
+    with stopwatch(f"Loading {grid} grid at level {level}"):
+        grid_gdf = grids.open(grid, level)
+        # ? Mask out water, since we don't want to aggregate over oceans
+        grid_gdf = watermask.clip_grid(grid_gdf)
 
     aggregations = _Aggregations(
         mean=True,
@@ -320,12 +327,28 @@ def aggregate(grid: Literal["hex", "healpix"], level: int):
         std=True,
         min=True,
         max=True,
-        quantiles=[0.01, 0.05, 0.25, 0.75, 0.95, 0.99],
+        median=True,
+        quantiles=(0.01, 0.05, 0.25, 0.75, 0.95, 0.99),
     )
-    aggregated = aggregate_raster_into_grid(adem, grid_gdf, aggregations, grid, level)
+
+    aggregated = aggregate_raster_into_grid(
+        _open_adem,
+        grid_gdf,
+        aggregations,
+        grid,
+        level,
+        max_workers=max_workers,
+        n_partitions=200,  # Results in 10GB large patches
+        pxbuffer=30,
+    )
     store = get_arcticdem_stores(grid, level)
     with stopwatch(f"Saving spatially aggregated ArcticDEM data to {store}"):
         aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))
+
+    print("Aggregation complete.")
+
+    print("### Finished ArcticDEM processing ###")
+    stopwatch.summary()
 
 
 if __name__ == "__main__":

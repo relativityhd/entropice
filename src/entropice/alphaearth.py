@@ -77,7 +77,7 @@ def download(grid: Literal["hex", "healpix"], level: int):
             return feature.set(mean_dict)
 
         # Process grid in batches of 100
-        batch_size = 100
+        batch_size = 50
         all_results = []
         n_batches = len(grid_gdf) // batch_size
         for batch_num, batch_grid in track(
