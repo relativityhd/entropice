@@ -677,25 +677,7 @@ def spatial_agg(
             assert unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {unaligned.odc.crs}"
             unaligned = _correct_longs(unaligned)
 
-        # with stopwatch("Precomputing cell geometries"):
-        #    with ProcessPoolExecutor(max_workers=20) as executor:
-        #        cell_geometries = list(
-        #            executor.map(
-        #                _get_corrected_geoms,
-        #                [(row.geometry, unaligned.odc.geobox) for _, row in grid_gdf.iterrows()],
-        #            )
-        #        )
-        # data = _align_data(cell_geometries, unaligned)
-        # aggregated = _create_aligned(unaligned, data, grid, level)
-
-        aggregations = _Aggregations(
-            mean=True,
-            sum=False,
-            std=True,
-            min=True,
-            max=True,
-            quantiles=[0.01, 0.05, 0.25, 0.75, 0.95, 0.99],
-        )
+        aggregations = _Aggregations.common()
         aggregated = aggregate_raster_into_grid(unaligned, grid_gdf, aggregations, grid, level)
 
         aggregated = aggregated.chunk({"cell_ids": min(len(aggregated.cell_ids), 10000), "time": len(aggregated.time)})

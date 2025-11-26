@@ -10,6 +10,7 @@ import cupyx.scipy.signal
 import cyclopts
 import dask.array
 import dask.distributed as dd
+import geopandas as gpd
 import icechunk
 import icechunk.xarray
 import numpy as np
@@ -48,7 +49,7 @@ def download():
 
 
 @dataclass
-class KernelFactory:
+class _KernelFactory:
     res: int
     size_px: int
 
@@ -77,14 +78,14 @@ class KernelFactory:
         return self._to_cupy_f32(xrspatial.convolution.custom_kernel(kernel))
 
 
-def tpi_cupy(chunk, kernels: KernelFactory):
+def tpi_cupy(chunk, kernels: _KernelFactory):
     kernel = kernels.ring()
     kernel = kernel / cp.nansum(kernel)
     tpi = chunk - cupyx.scipy.signal.convolve2d(chunk, kernel, mode="same")
     return tpi
 
 
-def tri_cupy(chunk, kernels: KernelFactory):
+def tri_cupy(chunk, kernels: _KernelFactory):
     kernel = kernels.tri()
     c2 = chunk**2
     focal_sum = cupyx.scipy.signal.convolve2d(chunk, kernel, mode="same")
@@ -93,7 +94,7 @@ def tri_cupy(chunk, kernels: KernelFactory):
     return tri
 
 
-def ruggedness_cupy(chunk, slope, aspect, kernels: KernelFactory):
+def ruggedness_cupy(chunk, slope, aspect, kernels: _KernelFactory):
     slope_rad = slope * (cp.pi / 180)
     aspect_rad = aspect * (cp.pi / 180)
     aspect_rad = cp.where(aspect_rad == -1, 0, aspect_rad)
@@ -150,9 +151,9 @@ def _get_xy_chunk(chunk: np.array, x: np.array, y: np.array, block_info=None) ->
 
 def _enrich_chunk(chunk: np.array, x: np.array, y: np.array, block_info=None) -> np.array:
     res = 32  # 32m resolution
-    small_kernels = KernelFactory(res=res, size_px=3)  # ~3x3 kernels (96m)
-    medium_kernels = KernelFactory(res=res, size_px=7)  # ~7x7 kernels (224m)
-    large_kernels = KernelFactory(res=res, size_px=15)  # ~15x15 kernels (480m)
+    small_kernels = _KernelFactory(res=res, size_px=3)  # ~3x3 kernels (96m)
+    medium_kernels = _KernelFactory(res=res, size_px=7)  # ~7x7 kernels (224m)
+    large_kernels = _KernelFactory(res=res, size_px=15)  # ~15x15 kernels (480m)
 
     # Check if there is data in the chunk
     if np.all(np.isnan(chunk)):
@@ -306,49 +307,61 @@ def enrich():
 def _open_adem():
     arcticdem_store = get_arcticdem_stores()
     accessor = smart_geocubes.ArcticDEM32m(arcticdem_store)
+    # config = icechunk.RepositoryConfig.default()
+    # config.caching = icechunk.CachingConfig(
+    #     num_snapshot_nodes=None,
+    #     num_chunk_refs=None,
+    #     num_transaction_changes=None,
+    #     num_bytes_attributes=None,
+    #     num_bytes_chunks=None,
+    # )
+    # repo = icechunk.Repository.open(accessor.repo.storage, config=config)
+    # session = repo.readonly_session("main")
+    # adem = xr.open_zarr(session.store, mask_and_scale=False, consolidated=False).set_coords("spatial_ref")
     adem = accessor.open_xarray()
+    # Don't use the datamask
+    adem = adem.drop_vars("datamask")
     assert {"x", "y"} == set(adem.dims)
     assert adem.odc.crs == "EPSG:3413"
     return adem
 
 
 @cli.command()
-def aggregate(grid: Literal["hex", "healpix"], level: int, max_workers: int = 20):
+def aggregate(grid: Literal["hex", "healpix"], level: int, concurrent_partitions: int = 20):
     mp.set_start_method("forkserver", force=True)
+    with (
+        dd.LocalCluster(n_workers=1, threads_per_worker=32, memory_limit="20GB") as cluster,
+    ):
+        print(cluster)
+        with stopwatch(f"Loading {grid} grid at level {level}"):
+            grid_gdf = grids.open(grid, level)
+            # ? Mask out water, since we don't want to aggregate over oceans
+            grid_gdf = watermask.clip_grid(grid_gdf)
+            # ? Mask out cells that do not intersect with ArcticDEM extent
+            arcticdem_store = get_arcticdem_stores()
+            accessor = smart_geocubes.ArcticDEM32m(arcticdem_store)
+            extent_info = gpd.read_parquet(accessor._aux_dir / "ArcticDEM_Mosaic_Index_v4_1_32m.parquet")
+            grid_gdf = grid_gdf[grid_gdf.intersects(extent_info.geometry.union_all())]
 
-    with stopwatch(f"Loading {grid} grid at level {level}"):
-        grid_gdf = grids.open(grid, level)
-        # ? Mask out water, since we don't want to aggregate over oceans
-        grid_gdf = watermask.clip_grid(grid_gdf)
+        aggregations = _Aggregations.common()
+        aggregated = aggregate_raster_into_grid(
+            _open_adem,
+            grid_gdf,
+            aggregations,
+            grid,
+            level,
+            concurrent_partitions=concurrent_partitions,
+            n_partitions=400,  # 400  # Results in ~10GB large patches
+            pxbuffer=30,
+        )
+        store = get_arcticdem_stores(grid, level)
+        with stopwatch(f"Saving spatially aggregated ArcticDEM data to {store}"):
+            aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))
 
-    aggregations = _Aggregations(
-        mean=True,
-        sum=False,
-        std=True,
-        min=True,
-        max=True,
-        median=True,
-        quantiles=(0.01, 0.05, 0.25, 0.75, 0.95, 0.99),
-    )
+        print("Aggregation complete.")
 
-    aggregated = aggregate_raster_into_grid(
-        _open_adem,
-        grid_gdf,
-        aggregations,
-        grid,
-        level,
-        max_workers=max_workers,
-        n_partitions=200,  # Results in 10GB large patches
-        pxbuffer=30,
-    )
-    store = get_arcticdem_stores(grid, level)
-    with stopwatch(f"Saving spatially aggregated ArcticDEM data to {store}"):
-        aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))
-
-    print("Aggregation complete.")
-
-    print("### Finished ArcticDEM processing ###")
-    stopwatch.summary()
+        print("### Finished ArcticDEM processing ###")
+        stopwatch.summary()
 
 
 if __name__ == "__main__":

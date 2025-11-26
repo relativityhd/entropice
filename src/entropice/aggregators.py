@@ -2,7 +2,6 @@
 
 import gc
 import os
-import sys
 from collections import defaultdict
 from collections.abc import Callable, Generator
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -33,6 +32,7 @@ from entropice import grids
 @dataclass(frozen=True)
 class _Aggregations:
     # ! The ordering is super important for this class!
+    _common: bool = False  # If true, use _agg_cell_data_single_common and ignore orther flags
     mean: bool = True
     sum: bool = False
     std: bool = False
@@ -46,8 +46,14 @@ class _Aggregations:
         if self.median and 0.5 in self.quantiles:
             raise ValueError("Median aggregation cannot be used together with quantile 0.5")
 
+    @classmethod
+    def common(cls):
+        return cls(_common=True)
+
     @cache
     def __len__(self) -> int:
+        if self._common:
+            return 11
         length = 0
         if self.mean:
             length += 1
@@ -65,6 +71,8 @@ class _Aggregations:
         return length
 
     def aggnames(self) -> list[str]:
+        if self._common:
+            return ["mean", "std", "min", "max", "median", "p1", "p5", "p25", "p75", "p95", "p99"]
         names = []
         if self.mean:
             names.append("mean")
@@ -83,7 +91,24 @@ class _Aggregations:
             names.append(f"p{q_int}")
         return names
 
+    def _agg_cell_data_single_common(self, flattened_var: xr.DataArray) -> np.ndarray:
+        others_shape = tuple([flattened_var.sizes[dim] for dim in flattened_var.dims if dim != "z"])
+        cell_data = np.full((len(self), *others_shape), np.nan, dtype=np.float32)
+        cell_data[0, ...] = flattened_var.mean(dim="z", skipna=True).to_numpy()
+        cell_data[1, ...] = flattened_var.std(dim="z", skipna=True).to_numpy()
+        cell_data[2, ...] = flattened_var.min(dim="z", skipna=True).to_numpy()
+        cell_data[3, ...] = flattened_var.max(dim="z", skipna=True).to_numpy()
+        quantiles_to_compute = [0.5, 0.01, 0.05, 0.25, 0.75, 0.95, 0.99]  # ? Ordering is important here!
+        cell_data[4:, ...] = flattened_var.quantile(
+            q=quantiles_to_compute,
+            dim="z",
+            skipna=True,
+        ).to_numpy()
+        return cell_data
+
     def _agg_cell_data_single(self, flattened_var: xr.DataArray) -> np.ndarray:
+        if self._common:
+            return self._agg_cell_data_single_common(flattened_var)
         others_shape = tuple([flattened_var.sizes[dim] for dim in flattened_var.dims if dim != "z"])
         cell_data = np.full((len(self), *others_shape), np.nan, dtype=np.float32)
         j = 0
@@ -106,6 +131,12 @@ class _Aggregations:
             quantiles_to_compute = sorted(self.quantiles)  # ? Ordering is important here!
             if self.median:
                 quantiles_to_compute.insert(0, 0.5)
+
+            # Potential way to use cupy:
+            # cp.apply_along_axis(
+            #     lambda x: cp.quantile(x[~cp.isnan(x)], q=quantiles), axis=0, #     arr=data_gpu_raw
+            # )
+
             cell_data[j:, ...] = flattened_var.quantile(
                 q=quantiles_to_compute,
                 dim="z",
@@ -173,7 +204,7 @@ def _get_corrected_geoms(inp: tuple[Polygon, odc.geo.geobox.GeoBox, str]) -> lis
 def _extract_cell_data(cropped: xr.Dataset | xr.DataArray, aggregations: _Aggregations):
     spatdims = ["latitude", "longitude"] if "latitude" in cropped.dims and "longitude" in cropped.dims else ["y", "x"]
     flattened = cropped.stack(z=spatdims)  # noqa: PD013
-    # if flattened.z.size > 3000:
+    # if flattened.z.size > 1000000:
     #     flattened = flattened.cupy.as_cupy()
     cell_data = aggregations.agg_cell_data(flattened)
     return cell_data
@@ -187,6 +218,8 @@ def _extract_split_cell_data(cropped_list: list[xr.Dataset | xr.DataArray], aggr
         else ["y", "x"]
     )
     flattened = xr.concat([c.stack(z=spatdims) for c in cropped_list], dim="z")  # noqa: PD013
+    # if flattened.z.size > 1000000:
+    #     flattened = flattened.cupy.as_cupy()
     cell_data = aggregations.agg_cell_data(flattened)
     return cell_data
 
@@ -218,13 +251,24 @@ def _process_geom(poly: Polygon, unaligned: xr.Dataset | xr.DataArray, aggregati
 
 
 def _partition_grid(grid_gdf: gpd.GeoDataFrame, n_partitions: int) -> Generator[gpd.GeoDataFrame]:
-    # ! TODO: Adjust for antimeridian crossing, this is only needed if CRS is not 3413
+    if grid_gdf.crs.to_epsg() == 4326:
+        crosses_antimeridian = grid_gdf.geometry.apply(_crosses_antimeridian)
+    else:
+        crosses_antimeridian = pd.Series([False] * len(grid_gdf), index=grid_gdf.index)
+
+    if crosses_antimeridian.any():
+        grid_gdf_am = grid_gdf[crosses_antimeridian]
+        grid_gdf = grid_gdf[~crosses_antimeridian]
+
     # Simple partitioning by splitting the GeoDataFrame into n_partitions parts
     centroids = pd.DataFrame({"x": grid_gdf.geometry.centroid.x, "y": grid_gdf.geometry.centroid.y})
     labels = sklearn.cluster.KMeans(n_clusters=n_partitions, random_state=42).fit_predict(centroids)
     for i in range(n_partitions):
         partition = grid_gdf[labels == i]
         yield partition
+
+    if crosses_antimeridian.any():
+        yield grid_gdf_am
 
 
 class _MemoryProfiler:
@@ -279,20 +323,20 @@ def _align_partition(
     # 1. unmeasurable
     # 2. ~0.1-0.3s
     # 3. ~0.05s
+    # => There is a shift towards step 2 being the bottleneck for higher resolution grids, thus a simple loop becomes
+    # faster than a processpoolexecutor
 
     memprof.log_memory("Before reading partial raster", log=False)
 
     if callable(raster) and not isinstance(raster, xr.Dataset):
         raster = raster()
-
-    if hasattr(raster, "__dask_graph__"):
-        graph_size = len(raster.__dask_graph__())
-        graph_memory = sys.getsizeof(raster.__dask_graph__()) / 1024**2
-        print(f"Raster graph size: {graph_size} tasks, {graph_memory:.2f} MB")
+        need_to_close_raster = True
+    else:
+        need_to_close_raster = False
 
     others_shape = tuple([raster.sizes[dim] for dim in raster.dims if dim not in ["y", "x", "latitude", "longitude"]])
-    data_shape = (len(grid_partition_gdf), len(raster.data_vars), len(aggregations), *others_shape)
-    data = np.full(data_shape, np.nan, dtype=np.float32)
+    ongrid_shape = (len(grid_partition_gdf), len(raster.data_vars), len(aggregations), *others_shape)
+    ongrid = np.full(ongrid_shape, np.nan, dtype=np.float32)
 
     partial_extent = odc.geo.BoundingBox(*grid_partition_gdf.total_bounds, crs=grid_partition_gdf.crs)
     partial_extent = partial_extent.buffered(
@@ -304,57 +348,42 @@ def _align_partition(
             partial_raster = raster.odc.crop(partial_extent, apply_mask=False).compute()
         except Exception as e:
             print(f"Error cropping raster to partition extent: {e}")
-            return data
+            return ongrid
 
-    print(f"{os.getpid()}: Partial raster size: {partial_raster.nbytes / 1e9:.2f} GB ({len(grid_partition_gdf)} cells)")
-    memprof.log_memory("After reading partial raster", log=True)
+    if partial_raster.nbytes / 1e9 > 20:
+        print(
+            f"{os.getpid()}: WARNING! Partial raster size is larger than 20GB:"
+            f" {partial_raster.nbytes / 1e9:.2f} GB ({len(grid_partition_gdf)} cells)."
+            f" This may lead to out-of-memory errors."
+        )
+    memprof.log_memory("After reading partial raster", log=False)
 
-    with ProcessPoolExecutor(
-        max_workers=60,
-    ) as executor:
-        futures = {}
-        for i, (idx, row) in enumerate(grid_partition_gdf.iterrows()):
-            # ? Splitting the geometries already here and passing only the cropped data to the worker to
-            # reduce pickling overhead
-            geoms = _get_corrected_geoms((row.geometry, partial_raster.odc.geobox, partial_raster.odc.crs))
-            if len(geoms) == 0:
-                continue
-            elif len(geoms) == 1:
-                cropped = [_read_cell_data(partial_raster, geoms[0])]
-            else:
-                cropped = _read_split_cell_data(partial_raster, geoms)
-            futures[executor.submit(_extract_split_cell_data, cropped, aggregations)] = i
+    for i, (idx, row) in enumerate(grid_partition_gdf.iterrows()):
+        try:
+            cell_data = _process_geom(row.geometry, partial_raster, aggregations)
+        except (SystemError, SystemExit, KeyboardInterrupt) as e:
+            raise e
+        except Exception as e:
+            print(f"Error processing cell {row['cell_id']}: {e}")
+            continue
+        ongrid[i, ...] = cell_data
 
-            # Clean up immediately after submitting
-            del geoms, cropped  # Added this line
+    cell_ids = grids.convert_cell_ids(grid_partition_gdf)
+    dims = ["cell_ids", "variables", "aggregations"]
+    coords = {"cell_ids": cell_ids, "variables": list(raster.data_vars), "aggregations": aggregations.aggnames()}
+    for dim in set(raster.dims) - {"y", "x", "latitude", "longitude"}:
+        dims.append(dim)
+        coords[dim] = raster.coords[dim]
 
-        for future in as_completed(futures):
-            i = futures[future]
-            try:
-                cell_data = future.result()
-            except (SystemError, SystemExit, KeyboardInterrupt) as e:
-                raise e
-            except Exception as e:
-                print(f"Error processing cell {i}: {e}")
-                continue
-            data[i, ...] = cell_data
-            del cell_data, futures[future]
-
-    # for i, (idx, row) in enumerate(grid_partition_gdf.iterrows()):
-    #     try:
-    #         cell_data = _process_geom(row.geometry, partial_raster, aggregations)
-    #     except (SystemError, SystemExit, KeyboardInterrupt) as e:
-    #         raise e
-    #     except Exception as e:
-    #         print(f"Error processing cell {row['cell_id']}: {e}")
-    #         continue
-    #     data[i, ...] = cell_data
+    ongrid = xr.DataArray(ongrid, dims=dims, coords=coords).to_dataset("variables")
 
     partial_raster.close()
-    raster.close()
-    del partial_raster, raster, future, futures
+    del partial_raster
+    if need_to_close_raster:
+        raster.close()
+        del raster
     gc.collect()
-    memprof.log_memory("After cleaning", log=True)
+    memprof.log_memory("After cleaning", log=False)
 
     print("Finished processing partition")
     print("### Stopwatch summary ###\n")
@@ -362,45 +391,8 @@ def _align_partition(
     print("### Memory summary ###\n")
     print(memprof.summary())
     print("#########################")
-    # with ProcessPoolExecutor(
-    #     max_workers=max_workers,
-    #     initializer=_init_partial_raster_global,
-    #     initargs=(raster, grid_partition_gdf, pxbuffer),
-    # ) as executor:
-    #     futures = {
-    #         executor.submit(_process_geom_global, row.geometry, aggregations): i
-    #         for i, (idx, row) in enumerate(grid_partition_gdf.iterrows())
-    #     }
 
-    #     others_shape = tuple(
-    #         [raster.sizes[dim] for dim in raster.dims if dim not in ["y", "x", "latitude", "longitude"]]
-    #     )
-    #     data_shape = (len(futures), len(raster.data_vars), len(aggregations), *others_shape)
-    #     print(f"Allocating partial data array of shape {data_shape}")
-    #     data = np.full(data_shape, np.nan, dtype=np.float32)
-
-    #     lap = time.time()
-    #     for future in track(
-    #         as_completed(futures),
-    #         total=len(futures),
-    #         description="Spatially aggregating ERA5 data...",
-    #     ):
-    #         print(f"time since last cell: {time.time() - lap:.2f}s")
-    #         i = futures[future]
-    #         try:
-    #             cell_data = future.result()
-    #             data[i, ...] = cell_data
-    #         except Exception as e:
-    #             print(f"Error processing cell {i}: {e}")
-    #             continue
-    #         finally:
-    #             # Try to free memory
-    #             del futures[future], future
-    #             if "cell_data" in locals():
-    #                 del cell_data
-    #             gc.collect()
-    #             lap = time.time()
-    return data
+    return ongrid
 
 
 @stopwatch("Aligning data with grid")
@@ -409,47 +401,66 @@ def _align_data(
     raster: xr.Dataset | Callable[[], xr.Dataset],
     aggregations: _Aggregations,
     n_partitions: int,
-    max_workers: int,
+    concurrent_partitions: int,
     pxbuffer: int,
 ):
-    partial_data = {}
+    partial_ongrids = []
 
-    with ProcessPoolExecutor(
-        max_workers=max_workers,
-        initializer=_init_worker,
-        # initializer=_init_raster_global,
-        # initargs=(raster,),
-    ) as executor:
-        futures = {}
+    _init_worker()
+
+    if n_partitions < concurrent_partitions:
+        print(f"Adjusting concurrent_partitions from {concurrent_partitions} to {n_partitions}")
+        concurrent_partitions = n_partitions
+
+    if concurrent_partitions <= 1:
         for i, grid_partition in enumerate(_partition_grid(grid_gdf, n_partitions)):
-            futures[
-                executor.submit(
-                    _align_partition,
-                    grid_partition,
-                    raster.copy() if isinstance(raster, xr.Dataset) else raster,
-                    aggregations,
-                    pxbuffer,
-                )
-            ] = i
+            print(f"Processing partition {i + 1}/{n_partitions} with {len(grid_partition)} cells")
+            part_ongrid = _align_partition(
+                grid_partition,
+                raster,  # .copy() if isinstance(raster, xr.Dataset) else raster,
+                aggregations,
+                pxbuffer,
+            )
+            partial_ongrids.append(part_ongrid)
+    else:
+        with ProcessPoolExecutor(
+            max_workers=concurrent_partitions,
+            initializer=_init_worker,
+            # initializer=_init_raster_global,
+            # initargs=(raster,),
+        ) as executor:
+            futures = {}
+            for i, grid_partition in enumerate(_partition_grid(grid_gdf, n_partitions)):
+                futures[
+                    executor.submit(
+                        _align_partition,
+                        grid_partition,
+                        raster.copy() if isinstance(raster, xr.Dataset) else raster,
+                        aggregations,
+                        pxbuffer,
+                    )
+                ] = i
+                if i == 6:
+                    print("Breaking after 3 partitions for testing purposes")
 
-        print("Submitted all partitions, waiting for results...")
+            print("Submitted all partitions, waiting for results...")
 
-        for future in track(
-            as_completed(futures),
-            total=len(futures),
-            description="Processing grid partitions...",
-        ):
-            try:
-                i = futures[future]
-                print(f"Processed partition {i + 1}/{len(futures)}")
-                part_data = future.result()
-                partial_data[i] = part_data
-            except Exception as e:
-                print(f"Error processing partition {i}: {e}")
-                raise e
+            for future in track(
+                as_completed(futures),
+                total=len(futures),
+                description="Processing grid partitions...",
+            ):
+                try:
+                    i = futures[future]
+                    print(f"Processed partition {i + 1}/{len(futures)}")
+                    part_ongrid = future.result()
+                    partial_ongrids.append(part_ongrid)
+                except Exception as e:
+                    print(f"Error processing partition {i}: {e}")
+                    raise e
 
-    data = np.concatenate([partial_data[i] for i in range(len(partial_data))], axis=0)
-    return data
+    ongrid = xr.concat(partial_ongrids, dim="cell_ids")
+    return ongrid
 
 
 def aggregate_raster_into_grid(
@@ -459,7 +470,7 @@ def aggregate_raster_into_grid(
     grid: Literal["hex", "healpix"],
     level: int,
     n_partitions: int = 20,
-    max_workers: int = 5,
+    concurrent_partitions: int = 5,
     pxbuffer: int = 15,
 ):
     """Aggregate raster data into grid cells.
@@ -471,35 +482,26 @@ def aggregate_raster_into_grid(
         grid (Literal["hex", "healpix"]): The type of grid to use.
         level (int): The level of the grid.
         n_partitions (int, optional): Number of partitions to divide the grid into. Defaults to 20.
-        max_workers (int, optional): Maximum number of worker processes. Defaults to 5.
+        concurrent_partitions (int, optional): Maximum number of worker processes when processing partitions.
+            Defaults to 5.
         pxbuffer (int, optional): Pixel buffer around each grid cell. Defaults to 15.
 
     Returns:
         xr.Dataset: Aggregated data aligned with the grid.
 
     """
-    aligned = _align_data(
+    ongrid = _align_data(
         grid_gdf,
         raster,
         aggregations,
         n_partitions=n_partitions,
-        max_workers=max_workers,
+        concurrent_partitions=concurrent_partitions,
         pxbuffer=pxbuffer,
     )
     # Dims of aligned: (cell_ids, variables, aggregations, other dims...)
 
     if callable(raster) and not isinstance(raster, xr.Dataset):
         raster = raster()
-
-    cell_ids = grids.get_cell_ids(grid, level)
-
-    dims = ["cell_ids", "variables", "aggregations"]
-    coords = {"cell_ids": cell_ids, "variables": list(raster.data_vars), "aggregations": aggregations.aggnames()}
-    for dim in set(raster.dims) - {"y", "x", "latitude", "longitude"}:
-        dims.append(dim)
-        coords[dim] = raster.coords[dim]
-
-    ongrid = xr.DataArray(aligned, dims=dims, coords=coords).to_dataset("variables")
 
     gridinfo = {
         "grid_name": "h3" if grid == "hex" else grid,

@@ -66,6 +66,27 @@ def get_cell_ids(grid: Literal["hex", "healpix"], level: int):
     return cell_ids
 
 
+def convert_cell_ids(grid_gdf: gpd.GeoDataFrame):
+    """Convert cell IDs in a GeoDataFrame to xdggs-compatible format.
+
+    Args:
+        grid_gdf (gpd.GeoDataFrame): The input grid GeoDataFrame.
+
+    Returns:
+        pd.Series: The the converted cell IDs.
+
+    """
+    if "cell_id" not in grid_gdf.columns:
+        raise ValueError("The GeoDataFrame must contain a 'cell_id' column.")
+
+    # Check if cell IDs are hex strings (for H3)
+    if isinstance(grid_gdf["cell_id"].iloc[0], str):
+        grid_gdf = grid_gdf.copy()
+        grid_gdf["cell_id"] = grid_gdf["cell_id"].apply(lambda cid: int(cid, 16))
+
+    return grid_gdf["cell_id"]
+
+
 def _get_cell_polygon(hex0_cell, resolution: int) -> tuple[list[Polygon], list[str], list[float]]:
     hex_batch = []
     hex_id_batch = []
