@@ -87,10 +87,12 @@ import numpy as np
 import odc.geo
 import odc.geo.xr
 import pandas as pd
+import shapely.geometry
 import ultraplot as uplt
 import xarray as xr
 import xdggs
 import xvec
+from rasterio.features import shapes
 from rich import pretty, print, traceback
 from stopuhr import stopwatch
 
@@ -643,6 +645,7 @@ def viz(
 # ===========================
 
 
+@stopwatch("Correcting longitudes to -180 to 180")
 def _correct_longs(ds: xr.Dataset) -> xr.Dataset:
     return ds.assign_coords(longitude=(((ds.longitude + 180) % 360) - 180)).sortby("longitude")
 
@@ -651,6 +654,7 @@ def _correct_longs(ds: xr.Dataset) -> xr.Dataset:
 def spatial_agg(
     grid: Literal["hex", "healpix"],
     level: int,
+    concurrent_partitions: int = 20,
 ):
     """Perform spatial aggregation of ERA5 data to grid cells.
 
@@ -661,6 +665,8 @@ def spatial_agg(
     Args:
         grid ("hex" | "healpix"): Grid type.
         level (int): Grid resolution level.
+        concurrent_partitions (int, optional): Number of concurrent partitions to process.
+            Defaults to 20.
 
     """
     with stopwatch(f"Loading {grid} grid at level {level}"):
@@ -668,6 +674,23 @@ def spatial_agg(
         # ? Mask out water, since we don't want to aggregate over oceans
         grid_gdf = watermask.clip_grid(grid_gdf)
         grid_gdf = grid_gdf.to_crs("epsg:4326")
+
+    aggregations = {
+        "hex": {
+            3: _Aggregations.common(),
+            4: _Aggregations.common(),
+            5: _Aggregations(mean=True),
+            6: "interpolate",
+        },
+        "healpix": {
+            6: _Aggregations.common(),
+            7: _Aggregations.common(),
+            8: _Aggregations.common(),
+            9: _Aggregations(mean=True),
+            10: "interpolate",
+        },
+    }
+    aggregations = aggregations[grid][level]
 
     for agg in ["yearly", "seasonal", "shoulder"]:
         unaligned_store = get_era5_stores(agg)
@@ -677,8 +700,26 @@ def spatial_agg(
             assert unaligned.odc.crs == "epsg:4326", f"Expected CRS 'epsg:4326', got {unaligned.odc.crs}"
             unaligned = _correct_longs(unaligned)
 
-        aggregations = _Aggregations.common()
-        aggregated = aggregate_raster_into_grid(unaligned, grid_gdf, aggregations, grid, level)
+        # Filter out Grid Cells that are completely outside the ERA5 valid area
+        valid_geoms = []
+        for g, v in shapes(
+            unaligned.t2m_mean.isel(time=0).isnull().astype("uint8").values,
+            transform=unaligned.odc.transform,
+        ):
+            if v == 0:
+                valid_geoms.append(shapely.geometry.shape(g))
+        grid_gdf_filtered = grid_gdf[grid_gdf.geometry.intersects(shapely.geometry.MultiPolygon(valid_geoms))]
+
+        aggregated = aggregate_raster_into_grid(
+            unaligned,
+            grid_gdf_filtered,
+            aggregations,
+            grid,
+            level,
+            n_partitions=40,
+            concurrent_partitions=concurrent_partitions,
+            pxbuffer=10,
+        )
 
         aggregated = aggregated.chunk({"cell_ids": min(len(aggregated.cell_ids), 10000), "time": len(aggregated.time)})
         store = get_era5_stores(agg, grid, level)
