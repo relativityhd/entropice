@@ -674,6 +674,11 @@ def spatial_agg(
         # ? Mask out water, since we don't want to aggregate over oceans
         grid_gdf = watermask.clip_grid(grid_gdf)
         grid_gdf = grid_gdf.to_crs("epsg:4326")
+        # There is a small group of invalid geometry in healpix 10, filter it out manually
+        # They are invalid because the watermask clipping does not handle the antimeridian well
+        if grid == "healpix" and level == 10:
+            invalid_cell_id = [3059646, 3063547]
+            grid_gdf = grid_gdf[~grid_gdf.cell_id.isin(invalid_cell_id)]
 
     aggregations = {
         "hex": {
@@ -685,7 +690,7 @@ def spatial_agg(
         "healpix": {
             6: _Aggregations.common(),
             7: _Aggregations.common(),
-            8: _Aggregations.common(),
+            8: _Aggregations(mean=True),
             9: _Aggregations(mean=True),
             10: "interpolate",
         },

@@ -147,6 +147,7 @@ class _Aggregations:
                 dim="z",
                 skipna=True,
             ).to_numpy()
+        return cell_data
 
     def agg_cell_data(self, flattened: xr.Dataset | xr.DataArray) -> np.ndarray:
         if isinstance(flattened, xr.DataArray):
@@ -199,7 +200,6 @@ def _get_corrected_geoms(inp: tuple[Polygon, odc.geo.geobox.GeoBox, str]) -> lis
     # Split geometry in case it crossed antimeridian
     else:
         geoms = _split_antimeridian_cell(geom)
-
     geoms = [odc.geo.Geometry(g, crs=crs) for g in geoms]
     geoms = list(filter(lambda g: _check_geom(gbox, g), geoms))
     return geoms
@@ -373,15 +373,44 @@ def _align_partition(
     memprof.log_memory("Before reading partial raster", log=False)
 
     need_to_close_raster = False
+
     if raster is None:
+        assert shared_raster is not None, "Shared raster is not initialized in worker"
         # print("Using shared raster in worker")
         raster = shared_raster
-    elif callable(raster) and not isinstance(raster, xr.Dataset):
+    elif callable(raster):
         # print("Loading raster in partition")
         raster = raster()
         need_to_close_raster = True
     # else:
     # print("Using provided raster in partition")
+
+    # Partition the raster if necessary
+    is_raster_in_memory = isinstance(raster, xr.Dataset) and all(
+        isinstance(raster[var].data, np.ndarray) for var in raster.data_vars
+    )
+    if is_raster_in_memory:
+        partial_raster = raster
+    else:
+        partial_extent = odc.geo.BoundingBox(*grid_partition_gdf.total_bounds, crs=grid_partition_gdf.crs)
+        partial_extent = partial_extent.buffered(
+            raster.odc.geobox.resolution.x * pxbuffer,
+            raster.odc.geobox.resolution.y * pxbuffer,
+        )  # buffer by pxbuffer pixels
+        with stopwatch("Cropping raster to partition extent", log=False):
+            try:
+                partial_raster: xr.Dataset = raster.odc.crop(partial_extent, apply_mask=False).compute()
+            except Exception as e:
+                print(f"Error cropping raster to partition extent: {e}")
+                raise e
+
+        if partial_raster.nbytes / 1e9 > 20:
+            print(
+                f"{os.getpid()}: WARNING! Partial raster size is larger than 20GB:"
+                f" {partial_raster.nbytes / 1e9:.2f} GB ({len(grid_partition_gdf)} cells)."
+                f" This may lead to out-of-memory errors."
+            )
+    memprof.log_memory("After reading partial raster", log=False)
 
     if aggregations is None:
         cell_ids = grids.convert_cell_ids(grid_partition_gdf)
@@ -402,28 +431,9 @@ def _align_partition(
         )
         # ?: Cubic does not work with NaNs in xarray interp
         with stopwatch("Interpolating data to grid centroids", log=False):
-            ongrid = raster.interp(interp_coords, method="linear", kwargs={"fill_value": np.nan})
+            ongrid = partial_raster.interp(interp_coords, method="linear", kwargs={"fill_value": np.nan})
         memprof.log_memory("After interpolating data", log=False)
     else:
-        partial_extent = odc.geo.BoundingBox(*grid_partition_gdf.total_bounds, crs=grid_partition_gdf.crs)
-        partial_extent = partial_extent.buffered(
-            raster.odc.geobox.resolution.x * pxbuffer,
-            raster.odc.geobox.resolution.y * pxbuffer,
-        )  # buffer by pxbuffer pixels
-        with stopwatch("Cropping raster to partition extent", log=False):
-            try:
-                partial_raster: xr.Dataset = raster.odc.crop(partial_extent, apply_mask=False).compute()
-            except Exception as e:
-                print(f"Error cropping raster to partition extent: {e}")
-                raise e
-
-        if partial_raster.nbytes / 1e9 > 20:
-            print(
-                f"{os.getpid()}: WARNING! Partial raster size is larger than 20GB:"
-                f" {partial_raster.nbytes / 1e9:.2f} GB ({len(grid_partition_gdf)} cells)."
-                f" This may lead to out-of-memory errors."
-            )
-        memprof.log_memory("After reading partial raster", log=False)
         others_shape = tuple(
             [raster.sizes[dim] for dim in raster.dims if dim not in ["y", "x", "latitude", "longitude"]]
         )
@@ -449,9 +459,8 @@ def _align_partition(
 
         ongrid = xr.DataArray(ongrid, dims=dims, coords=coords).to_dataset("variables")
 
-        partial_raster.close()
-        del partial_raster
-
+    partial_raster.close()
+    del partial_raster
     if need_to_close_raster:
         raster.close()
         del raster
@@ -477,6 +486,27 @@ def _align_data(
     concurrent_partitions: int,
     pxbuffer: int,
 ):
+    # ? Logic for memory management of raster dataset in multiprocessing scenarios
+    # There are multiple possible scenarios for the raster dataset:
+    # Raster can be either:
+    # 1. A in-memory xarray.Dataset object
+    # 2. A callable that returns an xarray.Dataset object
+    # 3. A lazy xarray.Dataset object (e.g., backed by zarr or icechunk)
+    # Concurrent partitions can be either:
+    # A. 1 (no multiprocessing)
+    # B. >1 (multiprocessing with multiple workers in fork)
+    # C. >1 (multiprocessing with multiple workers in spawn/forkserver)
+
+    # This results into potential working modes:
+    # 1. Work on the complete raster in memory (no partitioning of the raster is needed)
+    #    A. Pass it to the function
+    #    B. Make a raster handle in each worker
+    #    C. Move it into a shared memory buffer (NOT Implemented)
+    # 2. & 3. Work on partitions of the raster
+    #    A. Load a partition into memory in each task
+    #    B. & C. Make a raster handle in each worker and load partitions into memory in each task
+    # ! Note, this is not YET implemented, but this is how it SHOULD be implemented
+
     partial_ongrids = []
 
     if isinstance(grid_gdf, list):
@@ -501,18 +531,21 @@ def _align_data(
             )
             partial_ongrids.append(part_ongrid)
     else:
+        is_raster_in_memory = isinstance(raster, xr.Dataset) and all(
+            isinstance(raster[var].data, np.ndarray) for var in raster.data_vars
+        )
+        is_mpfork = mp.get_start_method(allow_none=True) == "fork"
+        taskarg = None if is_raster_in_memory else raster
+        # For spawn or forkserver, we need to copy the raster into each worker
+        workerargs = (None if not is_raster_in_memory or not is_mpfork else raster,)
         # For mp start method fork, we can share the raster dataset between workers
-        if mp.get_start_method(allow_none=True) == "fork":
-            _init_worker(raster if isinstance(raster, xr.Dataset) else None)
-            initargs = (None,)
-        else:
-            # For spawn or forkserver, we need to copy the raster into each worker
-            initargs = (raster if isinstance(raster, xr.Dataset) else None,)
+        if mp.get_start_method(allow_none=True) == "fork" and is_raster_in_memory:
+            _init_worker(raster)
 
         with ProcessPoolExecutor(
             max_workers=concurrent_partitions,
             initializer=_init_worker,
-            initargs=initargs,
+            initargs=workerargs,
         ) as executor:
             futures = {}
             for i, grid_partition in enumerate(grid_partitions):
@@ -520,7 +553,7 @@ def _align_data(
                     executor.submit(
                         _align_partition,
                         grid_partition,
-                        None if isinstance(raster, xr.Dataset) else raster,
+                        taskarg,
                         aggregations,
                         pxbuffer,
                     )
