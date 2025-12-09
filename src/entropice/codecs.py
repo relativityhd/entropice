@@ -36,3 +36,24 @@ def from_ds(
             if ds[var].dtype == "float64":
                 encoding[var]["dtype"] = "float32"
     return encoding
+
+
+def from_da(da: xr.DataArray, store_floats_as_float32: bool = True) -> dict:
+    """Create compression encoding for zarr DataArray storage.
+
+    Creates Blosc compression configuration for the DataArray
+    using zstd compression with level 5.
+
+    Args:
+        da (xr.DataArray): The xarray DataArray to create encoding for.
+        store_floats_as_float32 (bool, optional): Whether to store floating point data as float32.
+            Defaults to True.
+
+    Returns:
+        dict: Encoding dictionary with compression settings.
+
+    """
+    encoding = {"compressors": BloscCodec(cname="zstd", clevel=5)}
+    if store_floats_as_float32 and da.dtype == "float64":
+        encoding["dtype"] = "float32"
+    return {da.name: encoding}

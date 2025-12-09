@@ -5,14 +5,18 @@ Date: October 2025
 """
 
 import warnings
+from collections.abc import Generator
 from typing import Literal
 
+import cudf
+import cuml.cluster
 import cyclopts
 import ee
 import geemap
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import sklearn.cluster
 import xarray as xr
 import xdggs
 from rich import pretty, print, traceback
@@ -31,6 +35,22 @@ ee.Initialize(project="ee-tobias-hoelzer")
 cli = cyclopts.App(name="alpha-earth")
 
 # 7454521782,230147807,10000000.
+
+
+def _batch_grid(grid_gdf: gpd.GeoDataFrame, n_partitions: int) -> Generator[pd.DataFrame]:
+    # Simple partitioning by splitting the GeoDataFrame into n_partitions parts
+    centroids = pd.DataFrame({"x": grid_gdf.geometry.centroid.x, "y": grid_gdf.geometry.centroid.y})
+
+    # use cuml and cudf if len of centroids is larger than 100000
+    if len(centroids) > 100000:
+        print(f"Using cuML KMeans for partitioning {len(centroids)} centroids")
+        centroids_cudf = cudf.DataFrame.from_pandas(centroids)
+        kmeans = cuml.cluster.KMeans(n_clusters=n_partitions, random_state=42)
+        labels = kmeans.fit_predict(centroids_cudf).to_pandas().to_numpy()
+    else:
+        labels = sklearn.cluster.KMeans(n_clusters=n_partitions, random_state=42).fit_predict(centroids)
+    for i in range(n_partitions):
+        yield grid_gdf.iloc[np.where(labels == i)[0]]
 
 
 @cli.command()
@@ -77,11 +97,11 @@ def download(grid: Literal["hex", "healpix"], level: int):
             return feature.set(mean_dict)
 
         # Process grid in batches of 100
-        batch_size = 50
+        batch_size = 25
         all_results = []
         n_batches = len(grid_gdf) // batch_size
-        for batch_num, batch_grid in track(
-            enumerate(np.array_split(grid_gdf, n_batches)),
+        for batch_grid in track(
+            _batch_grid(grid_gdf, n_batches),
             description="Processing batches...",
             total=n_batches,
         ):
@@ -121,6 +141,7 @@ def combine_to_zarr(grid: Literal["hex", "healpix"], level: int):
         np.nan,
         dims=("year", "cell_ids", "band", "agg"),
         coords={"year": years, "cell_ids": cell_ids, "band": bands, "agg": aggs},
+        name="embeddings",
     ).astype(np.float32)
 
     # ? These attributes are needed for xdggs
@@ -141,8 +162,9 @@ def combine_to_zarr(grid: Literal["hex", "healpix"], level: int):
 
     a = xdggs.decode(a)
 
+    a = a.chunk({"year": 1, "cell_ids": 100000, "band": 64, "agg": 12})
     zarr_path = get_embeddings_store(grid, level)
-    a.to_zarr(zarr_path, consolidated=False, mode="w", encoding=codecs.from_ds(a))
+    a.to_zarr(zarr_path, consolidated=False, mode="w", encoding=codecs.from_da(a))
     print(f"Saved combined embeddings to {zarr_path}.")
 
 

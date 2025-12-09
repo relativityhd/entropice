@@ -1,8 +1,19 @@
-"""Training dataset preparation and model training."""
+"""Training dataset preparation and model training.
 
+Naming conventions:
+
+- Ensemble Dataset
+  - Member-Datasets: selection based on config
+- L2-Datasets: ready to use XDGGS Xarray Datasets
+  - Currently implemented: embeddings (alpha-earth), ERA5-seasonal, ERA5-shoulder, ERA5-yearly, Arcticdem32m
+  - All L2 Datasets can be multidimensional, but all having at least the cell_ids dimension
+  - All L2 Datasets have at least one data variable
+  - Dimensions of L2 Datasets are e.g. time or aggregation
+"""
+
+from dataclasses import dataclass, field
 from typing import Literal
 
-import cyclopts
 import geopandas as gpd
 import pandas as pd
 import seaborn as sns
@@ -11,12 +22,7 @@ from rich import pretty, traceback
 from sklearn import set_config
 from stopuhr import stopwatch
 
-from entropice.paths import (
-    get_darts_rts_file,
-    get_embeddings_store,
-    get_era5_stores,
-    get_train_dataset_file,
-)
+import entropice.paths
 
 traceback.install()
 pretty.install()
@@ -26,105 +32,182 @@ set_config(array_api_dispatch=True)
 sns.set_theme("talk", "whitegrid")
 
 
-shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
-seasons = {10: "winter", 4: "summer"}
-
-
-@stopwatch.f("Prepare ERA5 data", print_kwargs=["temporal"])
-def _prep_era5(
-    rts: gpd.GeoDataFrame,
-    temporal: Literal["yearly", "seasonal", "shoulder"],
-    grid: Literal["hex", "healpix"],
-    level: int,
-) -> pd.DataFrame:
-    era5_df = []
-    era5_store = get_era5_stores(temporal, grid=grid, level=level)
-    era5 = xr.open_zarr(era5_store, consolidated=False)
-    era5 = era5.sel(cell_ids=rts["cell_id"].values)
-
-    for var in era5.data_vars:
-        df = era5[var].drop_vars("spatial_ref").to_dataframe()
-        if temporal == "yearly":
-            df["t"] = df.index.get_level_values("time").year
-        elif temporal == "seasonal":
-            df["t"] = (
-                df.index.get_level_values("time")
-                .month.map(lambda x: seasons.get(x))
-                .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
-            )
-        elif temporal == "shoulder":
-            df["t"] = (
-                df.index.get_level_values("time")
-                .month.map(lambda x: shoulder_seasons.get(x))
-                .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
-            )
-        df = (
-            df.pivot_table(index="cell_ids", columns="t", values=var)
-            .rename(columns=lambda x: f"{var}_{x}")
-            .rename_axis(None, axis=1)
+def _get_era5_tempus(df: pd.DataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]):
+    if temporal == "yearly":
+        return df.index.get_level_values("time").year
+    elif temporal == "seasonal":
+        seasons = {10: "winter", 4: "summer"}
+        return (
+            df.index.get_level_values("time")
+            .month.map(lambda x: seasons.get(x))
+            .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
         )
-        era5_df.append(df)
-    era5_df = pd.concat(era5_df, axis=1)
-    era5_df = era5_df.rename(columns={col: f"era5_{col}" for col in era5_df.columns if col != "cell_id"})
-    return era5_df
+    elif temporal == "shoulder":
+        shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
+        return (
+            df.index.get_level_values("time")
+            .month.map(lambda x: shoulder_seasons.get(x))
+            .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
+        )
 
 
-@stopwatch("Prepare embeddings data")
-def _prep_embeddings(rts: gpd.GeoDataFrame, grid: Literal["hex", "healpix"], level: int) -> pd.DataFrame:
-    embs_store = get_embeddings_store(grid=grid, level=level)
-    embeddings = xr.open_zarr(embs_store, consolidated=False).__xarray_dataarray_variable__
-    embeddings = embeddings.sel(cell=rts["cell_id"].values)
-
-    embeddings_df = embeddings.to_dataframe(name="value")
-    embeddings_df = embeddings_df.pivot_table(index="cell", columns=["year", "agg", "band"], values="value")
-    embeddings_df.columns = [f"{agg}_{band}_{year}" for year, agg, band in embeddings_df.columns]
-
-    embeddings_df = embeddings_df.rename(
-        columns={col: f"embeddings_{col}" for col in embeddings_df.columns if col != "cell_id"}
-    )
-    return embeddings_df
+type L2Dataset = Literal["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
 
 
-def prepare_dataset(grid: Literal["hex", "healpix"], level: int, filter_target: bool = False):
-    """Prepare training dataset by combining DARTS RTS labels, ERA5 data, and embeddings.
+@dataclass
+class DatasetEnsemble:
+    grid: Literal["hex", "healpix"]
+    level: int
+    target: Literal["darts_rts", "darts_mllabels"]
+    members: list[L2Dataset]
+    dimension_filters: dict[L2Dataset, dict[str, list]] = field(default_factory=dict)
+    variable_filters: dict[L2Dataset, list[str]] = field(default_factory=dict)
+    filter_target: str | Literal[False] = False
+    add_lonlat: bool = True
 
-    Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
-        level (int): The grid level to use.
+    def _read_member(self, member: L2Dataset, targets: gpd.GeoDataFrame, lazy: bool = False) -> xr.Dataset:
+        if member == "AlphaEarth":
+            store = entropice.paths.get_embeddings_store(grid=self.grid, level=self.level)
+        elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
+            store = entropice.paths.get_era5_stores(member.split("-")[1], grid=self.grid, level=self.level)
+        elif member == "ArcticDEM":
+            store = entropice.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
+        else:
+            raise NotImplementedError(f"Member {member} not implemented.")
 
-    """
-    rts = gpd.read_parquet(get_darts_rts_file(grid=grid, level=level))
-    # Filter to coverage
-    if filter_target:
-        rts = rts[rts["darts_has_coverage"]]
-    # Convert hex cell_id to int
-    if grid == "hex":
-        rts["cell_id"] = rts["cell_id"].apply(lambda x: int(x, 16))
+        ds = xr.open_zarr(store, consolidated=False)
 
-    # Add the lat / lon of the cell centers
-    rts["lon"] = rts.geometry.centroid.x
-    rts["lat"] = rts.geometry.centroid.y
+        # Apply variable filters
+        if member in self.variable_filters:
+            assert isinstance(self.variable_filters[member], list) and len(self.variable_filters[member]) >= 1, (
+                f"Invalid variable filter for {member=}: {self.variable_filters[member]}"
+                " Variable filter values must be a list with one or more entries."
+            )
+            ds = ds[self.variable_filters[member]]
 
-    # Get era5 data
-    era5_yearly = _prep_era5(rts, "yearly", grid, level)
-    era5_seasonal = _prep_era5(rts, "seasonal", grid, level)
-    era5_shoulder = _prep_era5(rts, "shoulder", grid, level)
+        # Apply dimension filters
+        if member in self.dimension_filters:
+            for dim, values in self.dimension_filters[member].items():
+                assert isinstance(values, list) and len(values) >= 1, (
+                    f"Invalid dimension filter for {dim=}: {values}"
+                    " Dimension filter values must be a list with one or more entries."
+                )
+                ds = ds.sel({dim: values})
 
-    # Get embeddings data
-    embeddings = _prep_embeddings(rts, grid, level)
+        # Delete all coordinates which are not in the dimension
+        for coord in ds.coords:
+            if coord not in ds.dims:
+                ds = ds.drop_vars(coord)
 
-    # Combine datasets by cell id / cell
-    with stopwatch("Combine datasets"):
-        dataset = rts.set_index("cell_id").join(era5_yearly).join(era5_seasonal).join(era5_shoulder).join(embeddings)
-    print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
+        # Only load target cell ids
+        intersecting_cell_ids = set(ds["cell_ids"].values).intersection(set(targets["cell_id"].values))
+        ds = ds.sel(cell_ids=list(intersecting_cell_ids))
 
-    dataset_file = get_train_dataset_file(grid=grid, level=level)
-    dataset.reset_index().to_parquet(dataset_file)
+        # Actually read data into memory
+        if not lazy:
+            ds.load()
+        return ds
 
+    @stopwatch("Loading targets")
+    def _read_target(self) -> gpd.GeoDataFrame:
+        if self.target == "darts_rts":
+            target_store = entropice.paths.get_darts_rts_file(grid=self.grid, level=self.level)
+        elif self.target == "darts_mllabels":
+            target_store = entropice.paths.get_darts_rts_file(grid=self.grid, level=self.level, labels=True)
+        else:
+            raise NotImplementedError(f"Target {self.target} not implemented.")
+        targets = gpd.read_parquet(target_store)
 
-def main():
-    cyclopts.run(prepare_dataset)
+        # Filter to coverage
+        if self.filter_target:
+            targets = targets[targets[self.filter_target]]
+        # Convert hex cell_id to int
+        if self.grid == "hex":
+            targets["cell_id"] = targets["cell_id"].apply(lambda x: int(x, 16))
 
+        # Add the lat / lon of the cell centers
+        if self.add_lonlat:
+            targets["lon"] = targets.geometry.centroid.x
+            targets["lat"] = targets.geometry.centroid.y
 
-if __name__ == "__main__":
-    main()
+        return targets
+
+    @stopwatch.f("Prepare ERA5 data", print_kwargs=["temporal"])
+    def _prep_era5(
+        self, targets: gpd.GeoDataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]
+    ) -> pd.DataFrame:
+        era5_df = []
+        era5 = self._read_member(f"ERA5-{temporal}", targets)
+
+        for var in era5.data_vars:
+            df = era5[var].to_dataframe()
+            df["t"] = _get_era5_tempus(df, temporal)
+            # If aggregations is not in dims, we can pivot directly
+            if "aggregations" not in era5.dims:
+                df = (
+                    df.pivot_table(index="cell_ids", columns="t", values=var)
+                    .rename(columns=lambda x: f"era5_{var}_{x}")
+                    .rename_axis(None, axis=1)
+                )
+            else:
+                df = df.pivot_table(index="cell_ids", columns=["t", "aggregations"], values=var)
+                df.columns = [f"era5_{var}_{t}_{agg}" for t, agg in df.columns]
+            era5_df.append(df)
+        era5_df = pd.concat(era5_df, axis=1)
+        return era5_df
+
+    @stopwatch("Prepare embeddings data")
+    def _prep_embeddings(self, targets: gpd.GeoDataFrame) -> pd.DataFrame:
+        embeddings = self._read_member("AlphaEarth", targets)["embeddings"]
+
+        embeddings_df = embeddings.to_dataframe(name="value")
+        embeddings_df = embeddings_df.pivot_table(index="cell_ids", columns=["year", "agg", "band"], values="value")
+        embeddings_df.columns = [f"embeddings_{agg}_{band}_{year}" for year, agg, band in embeddings_df.columns]
+        return embeddings_df
+
+    @stopwatch("Prepare arcticdem data")
+    def _prep_arcticdem(self, targets: gpd.GeoDataFrame) -> pd.DataFrame:
+        arcticdem = self._read_member("ArcticDEM", targets)
+
+        arcticdem_df = arcticdem.to_dataframe().pivot_table(index="cell_ids", columns="aggregations")
+        arcticdem_df.columns = [f"arcticdem_{var}_{agg}" for var, agg in arcticdem_df.columns]
+        return arcticdem_df
+
+    def print_stats(self):
+        targets = self._read_target()
+        print(f"=== Target: {self.target}")
+        print(f"\tNumber of target samples: {len(targets)}")
+
+        n_cols = 2 if self.add_lonlat else 0  # Lat and Lon
+        for member in self.members:
+            ds = self._read_member(member, targets, lazy=True)
+            print(f"=== Member: {member}")
+            print(f"\tVariables ({len(ds.data_vars)}): {list(ds.data_vars)}")
+            print(f"\tDimensions: {dict(ds.sizes)}")
+            print(f"\tCoordinates: {list(ds.coords)}")
+            n_cols_member = len(ds.data_vars)
+            for dim in ds.sizes:
+                if dim != "cell_ids":
+                    n_cols_member *= ds.sizes[dim]
+            print(f"\tNumber of features from member: {n_cols_member}")
+            n_cols += n_cols_member
+        print(f"=== Total number of features in dataset: {n_cols}")
+
+    def create(self) -> pd.DataFrame:
+        targets = self._read_target()
+
+        member_dfs = []
+        for member in self.members:
+            if member.startswith("ERA5"):
+                member_dfs.append(self._prep_era5(targets, member.split("-")[1]))
+            elif member == "AlphaEarth":
+                member_dfs.append(self._prep_embeddings(targets))
+            elif member == "ArcticDEM":
+                member_dfs.append(self._prep_arcticdem(targets))
+            else:
+                raise NotImplementedError(f"Member {member} not implemented.")
+
+        with stopwatch("Combine datasets"):
+            dataset = targets.set_index("cell_id").join(member_dfs)
+        print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
+        return dataset

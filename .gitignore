@@ -25,3 +25,6 @@ playground.ipynb
 # pixi environments
 .pixi
 *.egg-info
+
+# Disable all notebook for now
+notebooks/*.ipynb

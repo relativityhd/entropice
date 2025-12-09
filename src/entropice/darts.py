@@ -10,17 +10,21 @@ from typing import Literal
 
 import cyclopts
 import geopandas as gpd
+import pandas as pd
 from rich import pretty, print, traceback
 from rich.progress import track
 from stopuhr import stopwatch
 
 from entropice import grids
-from entropice.paths import dartsl2_cov_file, dartsl2_file, get_darts_rts_file
+from entropice.paths import darts_ml_training_labels_repo, dartsl2_cov_file, dartsl2_file, get_darts_rts_file
 
 traceback.install()
 pretty.install()
 
+cli = cyclopts.App(name="darts-rts")
 
+
+@cli.command()
 def extract_darts_rts(grid: Literal["hex", "healpix"], level: int):
     """Extract RTS labels from DARTS dataset.
 
@@ -81,8 +85,61 @@ def extract_darts_rts(grid: Literal["hex", "healpix"], level: int):
     stopwatch.summary()
 
 
+@cli.command()
+def extract_darts_mllabels(grid: Literal["hex", "healpix"], level: int):
+    with stopwatch("Load data"):
+        grid_gdf = grids.open(grid, level)
+        darts_mllabels = (
+            gpd.GeoDataFrame(
+                pd.concat([gpd.read_file(f) for f in darts_ml_training_labels_repo.glob("**/TrainingLabel*.gpkg")])
+            )
+            .reset_index(drop=True)
+            .to_crs(grid_gdf.crs)
+        )
+        # Filter out invalid labels
+        darts_mllabels = darts_mllabels[darts_mllabels.geometry.is_valid]
+        # Remove overlapping labels by dissolving
+        darts_mllabels = darts_mllabels[["geometry"]].dissolve().explode()
+
+        darts_cov_mllabels = (
+            gpd.GeoDataFrame(
+                pd.concat([gpd.read_file(f) for f in darts_ml_training_labels_repo.glob("**/ImageFootprints*.gpkg")])
+            )
+            .reset_index(drop=True)
+            .to_crs(grid_gdf.crs)
+        )
+        darts_cov_mllabels = darts_cov_mllabels[["geometry"]].dissolve().explode()
+    with stopwatch("Extract RTS labels"):
+        grid_mllabels = grid_gdf.overlay(darts_mllabels.to_crs(grid_gdf.crs), how="intersection")
+        grid_cov_mllabels = grid_gdf.overlay(darts_cov_mllabels.to_crs(grid_gdf.crs), how="intersection")
+
+    with stopwatch("Processing RTS"):
+        counts = grid_mllabels.groupby("cell_id").size()
+        grid_gdf["dartsml_rts_count"] = grid_gdf.cell_id.map(counts)
+
+        areas = grid_mllabels.groupby("cell_id").apply(lambda x: x.geometry.area.sum(), include_groups=False)
+        grid_gdf["dartsml_rts_area"] = grid_gdf.cell_id.map(areas)
+
+        areas_cov = grid_cov_mllabels.groupby("cell_id").apply(lambda x: x.geometry.area.sum(), include_groups=False)
+        grid_gdf["dartsml_covered_area"] = grid_gdf.cell_id.map(areas_cov)
+        grid_gdf["dartsml_coverage"] = grid_gdf["dartsml_covered_area"] / grid_gdf.geometry.area
+        grid_gdf["dartsml_rts_density"] = grid_gdf["dartsml_rts_area"] / grid_gdf["dartsml_covered_area"]
+
+        # Apply corrections to NaNs
+        covered = ~grid_gdf["dartsml_coverage"].isna()
+        grid_gdf.loc[covered, "dartsml_rts_count"] = grid_gdf.loc[covered, "dartsml_rts_count"].fillna(0.0)
+
+        grid_gdf["darts_has_coverage"] = ~grid_gdf["dartsml_coverage"].isna()
+        grid_gdf["darts_has_rts"] = ~grid_gdf["dartsml_rts_count"].isna()
+
+    output_path = get_darts_rts_file(grid, level, labels=True)
+    grid_gdf.to_parquet(output_path)
+    print(f"Saved RTS labels to {output_path}")
+    stopwatch.summary()
+
+
 def main():  # noqa: D103
-    cyclopts.run(extract_darts_rts)
+    cli()
 
 
 if __name__ == "__main__":
