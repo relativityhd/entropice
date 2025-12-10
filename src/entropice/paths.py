@@ -17,6 +17,7 @@ ARCTICDEM_DIR = DATA_DIR / "arcticdem"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
 WATERMASK_DIR = DATA_DIR / "watermask"
 TRAINING_DIR = DATA_DIR / "training"
+DATASET_ENSEMBLES_DIR = DATA_DIR / "dataset_ensembles"
 RESULTS_DIR = DATA_DIR / "results"
 
 GRIDS_DIR.mkdir(parents=True, exist_ok=True)
@@ -28,6 +29,7 @@ EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
 WATERMASK_DIR.mkdir(parents=True, exist_ok=True)
 TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+DATASET_ENSEMBLES_DIR.mkdir(parents=True, exist_ok=True)
 
 
 watermask_file = WATERMASK_DIR / "simplified_water_polygons.shp"
@@ -103,6 +105,11 @@ def get_train_dataset_file(grid: Literal["hex", "healpix"], level: int) -> Path:
     gridname = _get_gridname(grid, level)
     dataset_file = TRAINING_DIR / f"{gridname}_train_dataset.parquet"
     return dataset_file
+
+
+def get_dataset_cache(eid: str) -> Path:
+    cache_file = DATASET_ENSEMBLES_DIR / f"{eid}_dataset.parquet"
+    return cache_file
 
 
 def get_cv_results_dir(
