@@ -129,8 +129,8 @@ def extract_darts_mllabels(grid: Literal["hex", "healpix"], level: int):
         covered = ~grid_gdf["dartsml_coverage"].isna()
         grid_gdf.loc[covered, "dartsml_rts_count"] = grid_gdf.loc[covered, "dartsml_rts_count"].fillna(0.0)
 
-        grid_gdf["darts_has_coverage"] = ~grid_gdf["dartsml_coverage"].isna()
-        grid_gdf["darts_has_rts"] = ~grid_gdf["dartsml_rts_count"].isna()
+        grid_gdf["dartsml_has_coverage"] = ~grid_gdf["dartsml_coverage"].isna()
+        grid_gdf["dartsml_has_rts"] = ~grid_gdf["dartsml_rts_count"].isna()
 
     output_path = get_darts_rts_file(grid, level, labels=True)
     grid_gdf.to_parquet(output_path)

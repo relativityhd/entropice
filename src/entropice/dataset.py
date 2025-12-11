@@ -16,6 +16,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
+import cyclopts
 import geopandas as gpd
 import pandas as pd
 import seaborn as sns
@@ -55,14 +56,17 @@ def _get_era5_tempus(df: pd.DataFrame, temporal: Literal["yearly", "seasonal", "
 type L2Dataset = Literal["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
 
 
+@cyclopts.Parameter("*")
 @dataclass
 class DatasetEnsemble:
     grid: Literal["hex", "healpix"]
     level: int
     target: Literal["darts_rts", "darts_mllabels"]
-    members: list[L2Dataset]
-    dimension_filters: dict[L2Dataset, dict[str, list]] = field(default_factory=dict)
-    variable_filters: dict[L2Dataset, list[str]] = field(default_factory=dict)
+    members: list[L2Dataset] = field(
+        default_factory=lambda: ["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
+    )
+    dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
+    variable_filters: dict[str, list[str]] = field(default_factory=dict)
     filter_target: str | Literal[False] = False
     add_lonlat: bool = True
 
