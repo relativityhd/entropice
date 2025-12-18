@@ -17,6 +17,7 @@ import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import odc.geo.geobox
+import odc.geo.types
 import pandas as pd
 import psutil
 import shapely
@@ -186,7 +187,7 @@ def _check_geom(geobox: odc.geo.geobox.GeoBox, geom: odc.geo.Geometry) -> bool:
     x, y = enclosing.shape
     if x <= 1 or y <= 1:
         return False
-    roi: tuple[slice, slice] = geobox.overlap_roi(enclosing)
+    roi: odc.geo.types.NormalizedROI = geobox.overlap_roi(enclosing)
     roix, roiy = roi
     return (roix.stop - roix.start) > 1 and (roiy.stop - roiy.start) > 1
 
@@ -216,7 +217,7 @@ def _extract_cell_data(cropped: xr.Dataset | xr.DataArray, aggregations: _Aggreg
 
 
 @stopwatch("Extracting split cell data", log=False)
-def _extract_split_cell_data(cropped_list: list[xr.Dataset | xr.DataArray], aggregations: _Aggregations):
+def _extract_split_cell_data(cropped_list: list[xr.Dataset] | list[xr.DataArray], aggregations: _Aggregations):
     spatdims = (
         ["latitude", "longitude"]
         if "latitude" in cropped_list[0].dims and "longitude" in cropped_list[0].dims
@@ -370,6 +371,7 @@ def _align_partition(
     # => There is a shift towards step 2 being the bottleneck for higher resolution grids, thus a simple loop becomes
     # faster than a processpoolexecutor
 
+    assert memprof is not None, "Memory profiler is not initialized in worker"
     memprof.log_memory("Before reading partial raster", log=False)
 
     need_to_close_raster = False
@@ -513,6 +515,7 @@ def _align_data(
         n_partitions = len(grid_gdf)
         grid_partitions = grid_gdf
     else:
+        assert n_partitions is not None, "n_partitions must be provided when grid_gdf is not a list"
         grid_partitions = partition_grid(grid_gdf, n_partitions)
 
     if n_partitions < concurrent_partitions:
@@ -539,7 +542,8 @@ def _align_data(
         # For spawn or forkserver, we need to copy the raster into each worker
         workerargs = (None if not is_raster_in_memory or not is_mpfork else raster,)
         # For mp start method fork, we can share the raster dataset between workers
-        if mp.get_start_method(allow_none=True) == "fork" and is_raster_in_memory:
+        if is_mpfork and is_raster_in_memory:
+            assert isinstance(raster, xr.Dataset)  # satisfy type checker, but this is already checked above
             _init_worker(raster)
 
         with ProcessPoolExecutor(

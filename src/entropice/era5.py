@@ -177,11 +177,11 @@ def download_daily_aggregated():
     tchunksize = era5.chunksizes["time"][0]
     era5_chunk_starts = pd.date_range(era5.time.min().item(), era5.time.max().item(), freq=f"{tchunksize}h")
     closest_chunk_start = era5_chunk_starts[
-        era5_chunk_starts.get_indexer([pd.to_datetime(min_time)], method="ffill")[0]
+        era5_chunk_starts.get_indexer([pd.to_datetime(min_time)], method="ffill")[0]  # ty:ignore[invalid-argument-type]
     ]
     subset["time"] = slice(str(closest_chunk_start), max_time)
 
-    era5 = era5.sel(**subset)
+    era5 = era5.sel(subset)
 
     daily_raw = xr.merge(
         [
@@ -680,7 +680,7 @@ def spatial_agg(
             invalid_cell_id = [3059646, 3063547]
             grid_gdf = grid_gdf[~grid_gdf.cell_id.isin(invalid_cell_id)]
 
-    aggregations = {
+    aggregations_by_gridlevel: dict[str, dict[int, _Aggregations | Literal["interpolate"]]] = {
         "hex": {
             3: _Aggregations.common(),
             4: _Aggregations.common(),
@@ -695,9 +695,9 @@ def spatial_agg(
             10: "interpolate",
         },
     }
-    aggregations = aggregations[grid][level]
+    aggregations = aggregations_by_gridlevel[grid][level]
 
-    for agg in ["yearly", "seasonal", "shoulder"]:
+    for agg in ("yearly", "seasonal", "shoulder"):
         unaligned_store = get_era5_stores(agg)
         with stopwatch(f"Loading {agg} ERA5 data"):
             unaligned = xr.open_zarr(unaligned_store, consolidated=False).set_coords("spatial_ref").load()

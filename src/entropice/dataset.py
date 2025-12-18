@@ -1,3 +1,4 @@
+# ruff: noqa: N806
 """Training dataset preparation and model training.
 
 Naming conventions:
@@ -14,15 +15,18 @@ Naming conventions:
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
+from functools import cached_property, lru_cache
 from typing import Literal
 
 import cyclopts
 import geopandas as gpd
 import pandas as pd
 import seaborn as sns
+import torch
 import xarray as xr
 from rich import pretty, traceback
 from sklearn import set_config
+from sklearn.model_selection import train_test_split
 
 import entropice.paths
 
@@ -35,29 +39,111 @@ sns.set_theme("talk", "whitegrid")
 
 
 def _get_era5_tempus(df: pd.DataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]):
+    time_index = pd.DatetimeIndex(df.index.get_level_values("time"))
     if temporal == "yearly":
-        return df.index.get_level_values("time").year
+        return time_index.year
     elif temporal == "seasonal":
         seasons = {10: "winter", 4: "summer"}
-        return (
-            df.index.get_level_values("time")
-            .month.map(lambda x: seasons.get(x))
-            .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
-        )
+        return time_index.month.map(lambda x: seasons.get(x)).str.cat(time_index.year.astype(str), sep="_")
     elif temporal == "shoulder":
         shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
-        return (
-            df.index.get_level_values("time")
-            .month.map(lambda x: shoulder_seasons.get(x))
-            .str.cat(df.index.get_level_values("time").year.astype(str), sep="_")
-        )
+        return time_index.month.map(lambda x: shoulder_seasons.get(x)).str.cat(time_index.year.astype(str), sep="_")
 
 
 type L2Dataset = Literal["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
+type Task = Literal["binary", "count", "density"]
+
+
+def bin_values(
+    values: pd.Series,
+    task: Literal["count", "density"],
+    none_val: float = 0,
+) -> pd.Series:
+    """Bin values into predefined intervals for different tasks.
+
+    First, a 'none' bin is created for values equal to `none_val` usually 0.
+    Then, the remaining values are binned automatically into 5 bins, all containing roughly the same number of samples.
+
+    Args:
+        values (pd.Series): Pandas Series of numerical values to bin.
+        task (Literal["count", "density"]): Task type - 'count' or 'density'.
+        none_val (float, optional): Value representing 'none' or 'empty' (e.g., 0 for count). Defaults to 0.
+
+    Returns:
+        pd.Series: Pandas Series of ordered categorical binned values.
+
+    Raises:
+        ValueError: If an value is NaN.
+
+    """
+    labels_dict = {
+        "count": ["None", "Very Few", "Few", "Several", "Many", "Very Many"],
+        "density": ["Empty", "Very Sparse", "Sparse", "Moderate", "Dense", "Very Dense"],
+    }
+    labels = labels_dict[task]
+
+    if values.isna().any():
+        raise ValueError("Values contain NaN")
+
+    # Separate none values from others
+    none_mask = values == none_val
+    non_none_values = values[~none_mask]
+
+    assert len(non_none_values) > 5, "Not enough non-none values to create bins."
+    binned_non_none = pd.qcut(non_none_values, q=5, labels=labels[1:]).cat.set_categories(labels, ordered=True)
+    binned = pd.Series(index=values.index, dtype="category")
+    binned = binned.cat.set_categories(labels, ordered=True)
+    binned.update(binned_non_none)
+    binned.loc[none_mask] = labels[0]
+    return binned
+
+
+@dataclass(frozen=True, eq=False)
+class DatasetLabels:
+    binned: pd.Series
+    train: torch.Tensor
+    test: torch.Tensor
+    raw_values: pd.Series
+
+    @cached_property
+    def intervals(self) -> list[tuple[float, float] | tuple[int, int]]:
+        # For each category get the min and max values from raw_values
+        intervals = []
+        for category in self.binned.cat.categories:
+            category_mask = self.binned == category
+            if category_mask.sum() == 0:
+                intervals.append((None, None))
+            else:
+                category_raw_values = self.raw_values[category_mask]
+                intervals.append((category_raw_values.min(), category_raw_values.max()))
+        return intervals
+
+    @cached_property
+    def labels(self) -> list[str]:
+        return list(self.binned.cat.categories)
+
+
+@dataclass(frozen=True, eq=False)
+class DatasetInputs:
+    data: pd.DataFrame
+    train: torch.Tensor
+    test: torch.Tensor
+
+
+@dataclass(frozen=True)
+class CategoricalTrainingDataset:
+    dataset: pd.DataFrame
+    X: DatasetInputs
+    y: DatasetLabels
+    z: pd.Series
+    split: pd.Series
+
+    def __len__(self):
+        return len(self.z)
 
 
 @cyclopts.Parameter("*")
-@dataclass
+@dataclass(frozen=True)
 class DatasetEnsemble:
     grid: Literal["hex", "healpix"]
     level: int
@@ -70,17 +156,35 @@ class DatasetEnsemble:
     filter_target: str | Literal[False] = False
     add_lonlat: bool = True
 
+    def __hash__(self):
+        return int(self.id(), 16)
+
     def id(self):
         return hashlib.blake2b(
             json.dumps(asdict(self), sort_keys=True).encode("utf-8"),
             digest_size=16,
         ).hexdigest()
 
+    @property
+    def covcol(self) -> str:
+        return "dartsml_has_coverage" if self.target == "darts_mllabels" else "darts_has_coverage"
+
+    def taskcol(self, task: Task) -> str:
+        if task == "binary":
+            return "dartsml_has_rts" if self.target == "darts_mllabels" else "darts_has_rts"
+        elif task == "count":
+            return "dartsml_rts_count" if self.target == "darts_mllabels" else "darts_rts_count"
+        elif task == "density":
+            return "dartsml_rts_density" if self.target == "darts_mllabels" else "darts_rts_density"
+        else:
+            raise ValueError(f"Invalid task: {task}")
+
     def _read_member(self, member: L2Dataset, targets: gpd.GeoDataFrame, lazy: bool = False) -> xr.Dataset:
         if member == "AlphaEarth":
             store = entropice.paths.get_embeddings_store(grid=self.grid, level=self.level)
         elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
-            store = entropice.paths.get_era5_stores(member.split("-")[1], grid=self.grid, level=self.level)
+            era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
+            store = entropice.paths.get_era5_stores(era5_agg, grid=self.grid, level=self.level)
         elif member == "ArcticDEM":
             store = entropice.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
         else:
@@ -145,7 +249,7 @@ class DatasetEnsemble:
     def _prep_era5(
         self, targets: gpd.GeoDataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]
     ) -> pd.DataFrame:
-        era5 = self._read_member(f"ERA5-{temporal}", targets)
+        era5 = self._read_member("ERA5-" + temporal, targets)
         era5_df = era5.to_dataframe()
         era5_df["t"] = _get_era5_tempus(era5_df, temporal)
         if "aggregations" not in era5.dims:
@@ -190,9 +294,10 @@ class DatasetEnsemble:
             n_cols += n_cols_member
         print(f"=== Total number of features in dataset: {n_cols}")
 
-    def create(self, cache_mode: Literal["n", "o", "r"] = "r") -> pd.DataFrame:
+    @lru_cache(maxsize=1)
+    def create(self, filter_target_col: str | None = None, cache_mode: Literal["n", "o", "r"] = "r") -> pd.DataFrame:
         # n: no cache, o: overwrite cache, r: read cache if exists
-        cache_file = entropice.paths.get_dataset_cache(self.id())
+        cache_file = entropice.paths.get_dataset_cache(self.id(), subset=filter_target_col)
         if cache_mode == "r" and cache_file.exists():
             dataset = gpd.read_parquet(cache_file)
             print(
@@ -201,11 +306,14 @@ class DatasetEnsemble:
             )
             return dataset
         targets = self._read_target()
+        if filter_target_col is not None:
+            targets = targets.loc[targets[filter_target_col]]
 
         member_dfs = []
         for member in self.members:
             if member.startswith("ERA5"):
-                member_dfs.append(self._prep_era5(targets, member.split("-")[1]))
+                era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
+                member_dfs.append(self._prep_era5(targets, era5_agg))
             elif member == "AlphaEarth":
                 member_dfs.append(self._prep_embeddings(targets))
             elif member == "ArcticDEM":
@@ -220,3 +328,65 @@ class DatasetEnsemble:
             dataset.to_parquet(cache_file)
             print(f"Saved dataset to cache at {cache_file}.")
         return dataset
+
+    def create_cat_training_dataset(self, task: Task) -> CategoricalTrainingDataset:
+        """Create a categorical dataset for training.
+
+        Args:
+            task (Task): Task type.
+
+        Returns:
+            CategoricalTrainingDataset: The prepared categorical training dataset.
+
+        """
+        covcol = "dartsml_has_coverage" if self.target == "darts_mllabels" else "darts_has_coverage"
+        dataset = self.create(filter_target_col=covcol)
+        taskcol = self.taskcol(task)
+
+        valid_labels = dataset[taskcol].notna()
+
+        cols_to_drop = {"geometry", taskcol, covcol}
+        cols_to_drop |= {
+            col
+            for col in dataset.columns
+            if col.startswith("dartsml_" if self.target == "darts_mllabels" else "darts_")
+        }
+
+        model_inputs = dataset.drop(columns=cols_to_drop)
+        # Assert that no column in all-nan
+        assert not model_inputs.isna().all("index").any(), "Some input columns are all NaN"
+        # Get valid inputs (rows)
+        valid_inputs = model_inputs.notna().all("columns")
+
+        dataset = dataset.loc[valid_labels & valid_inputs]
+        model_inputs = model_inputs.loc[valid_labels & valid_inputs]
+        model_labels = dataset[taskcol]
+
+        if task == "binary":
+            binned = model_labels.map({False: "No RTS", True: "RTS"}).astype("category")
+        elif task == "count":
+            binned = bin_values(model_labels.astype(int), task=task)
+        elif task == "density":
+            binned = bin_values(model_labels, task=task)
+        else:
+            raise ValueError("Invalid task.")
+
+        # Create train / test split
+        train_idx, test_idx = train_test_split(dataset.index.to_numpy(), test_size=0.2, random_state=42, shuffle=True)
+        split = pd.Series(index=dataset.index, dtype=object)
+        split.loc[train_idx] = "train"
+        split.loc[test_idx] = "test"
+        split = split.astype("category")
+
+        X_train = torch.asarray(model_inputs.loc[train_idx].to_numpy(dtype="float64"), device=0)
+        X_test = torch.asarray(model_inputs.loc[test_idx].to_numpy(dtype="float64"), device=0)
+        y_train = torch.asarray(binned.loc[train_idx].cat.codes.to_numpy(dtype="int64"), device=0)
+        y_test = torch.asarray(binned.loc[test_idx].cat.codes.to_numpy(dtype="int64"), device=0)
+
+        return CategoricalTrainingDataset(
+            dataset=dataset.to_crs("EPSG:4326"),
+            X=DatasetInputs(data=model_inputs, train=X_train, test=X_test),
+            y=DatasetLabels(binned=binned, train=y_train, test=y_test, raw_values=model_labels),
+            z=model_labels,
+            split=split,
+        )

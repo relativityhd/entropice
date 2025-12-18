@@ -63,10 +63,15 @@ def extract_darts_rts(grid: Literal["hex", "healpix"], level: int):
             )
 
             # Apply corrections to NaNs
-            covered = ~grid_gdf[f"darts_{year}_coverage"].isnull()
+            covered = ~grid_gdf[f"darts_{year}_coverage"].isna()
             grid_gdf.loc[covered, f"darts_{year}_rts_count"] = grid_gdf.loc[covered, f"darts_{year}_rts_count"].fillna(
                 0.0
             )
+            grid_gdf.loc[covered, f"darts_{year}_rts_density"] = grid_gdf.loc[
+                covered, f"darts_{year}_rts_density"
+            ].fillna(0.0)
+            grid_gdf[f"darts_{year}_has_coverage"] = covered
+            grid_gdf[f"darts_{year}_has_rts"] = grid_gdf[f"darts_{year}_rts_count"] > 0
 
     grid_gdf["darts_has_coverage"] = grid_gdf[[f"darts_{year}_coverage" for year in years]].any(axis=1)
     grid_gdf["darts_has_rts"] = grid_gdf[[f"darts_{year}_rts_count" for year in years]].any(axis=1)
@@ -128,9 +133,10 @@ def extract_darts_mllabels(grid: Literal["hex", "healpix"], level: int):
         # Apply corrections to NaNs
         covered = ~grid_gdf["dartsml_coverage"].isna()
         grid_gdf.loc[covered, "dartsml_rts_count"] = grid_gdf.loc[covered, "dartsml_rts_count"].fillna(0.0)
+        grid_gdf.loc[covered, "dartsml_rts_density"] = grid_gdf.loc[covered, "dartsml_rts_density"].fillna(0.0)
 
-        grid_gdf["dartsml_has_coverage"] = ~grid_gdf["dartsml_coverage"].isna()
-        grid_gdf["dartsml_has_rts"] = ~grid_gdf["dartsml_rts_count"].isna()
+        grid_gdf["dartsml_has_coverage"] = covered
+        grid_gdf["dartsml_has_rts"] = grid_gdf["dartsml_rts_count"] > 0
 
     output_path = get_darts_rts_file(grid, level, labels=True)
     grid_gdf.to_parquet(output_path)

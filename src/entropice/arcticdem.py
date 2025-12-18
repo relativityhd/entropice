@@ -18,6 +18,7 @@ import smart_geocubes
 import xarray as xr
 import xdggs
 import xrspatial
+import xrspatial.convolution
 import zarr
 from cupyx.scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt
 from rich import pretty, print, traceback
@@ -116,7 +117,8 @@ def ruggedness_cupy(chunk, slope, aspect, kernels: _KernelFactory):
     return vrm
 
 
-def _get_xy_chunk(chunk: np.array, x: np.array, y: np.array, block_info=None) -> tuple[cp.array, cp.array]:
+def _get_xy_chunk(chunk: np.ndarray, x: np.ndarray, y: np.ndarray, block_info=None) -> tuple[cp.ndarray, cp.ndarray]:
+    assert isinstance(block_info, list) and len(block_info) >= 1
     chunk_loc = block_info[0]["chunk-location"]
     d = 15
     cs = 3600
@@ -149,7 +151,7 @@ def _get_xy_chunk(chunk: np.array, x: np.array, y: np.array, block_info=None) ->
     return xx, yy
 
 
-def _enrich_chunk(chunk: np.array, x: np.array, y: np.array, block_info=None) -> np.array:
+def _enrich_chunk(chunk: np.ndarray, x: np.ndarray, y: np.ndarray, block_info=None) -> np.ndarray:
     res = 32  # 32m resolution
     small_kernels = _KernelFactory(res=res, size_px=3)  # ~3x3 kernels (96m)
     medium_kernels = _KernelFactory(res=res, size_px=7)  # ~7x7 kernels (224m)

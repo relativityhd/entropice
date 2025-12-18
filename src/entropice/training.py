@@ -1,4 +1,3 @@
-# ruff: noqa: N806
 """Training of classification models training."""
 
 import pickle
@@ -8,7 +7,6 @@ from typing import Literal
 import cyclopts
 import pandas as pd
 import toml
-import torch
 import xarray as xr
 from cuml.ensemble import RandomForestClassifier
 from cuml.neighbors import KNeighborsClassifier
@@ -17,9 +15,9 @@ from rich import pretty, traceback
 from scipy.stats import loguniform, randint
 from scipy.stats._distn_infrastructure import rv_continuous_frozen, rv_discrete_frozen
 from sklearn import set_config
-from sklearn.model_selection import KFold, RandomizedSearchCV, train_test_split
+from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
-from xgboost import XGBClassifier
+from xgboost.sklearn import XGBClassifier
 
 from entropice.dataset import DatasetEnsemble
 from entropice.inference import predict_proba
@@ -30,7 +28,7 @@ pretty.install()
 
 set_config(array_api_dispatch=True)
 
-cli = cyclopts.App("entropice-training", config=cyclopts.config.Toml("training-config.toml"))
+cli = cyclopts.App("entropice-training", config=cyclopts.config.Toml("training-config.toml"))  # ty:ignore[invalid-argument-type]
 
 _metrics = {
     "binary": ["accuracy", "recall", "precision", "f1", "jaccard"],
@@ -55,51 +53,6 @@ class CVSettings:
     robust: bool = False
     task: Literal["binary", "count", "density"] = "binary"
     model: Literal["espa", "xgboost", "rf", "knn"] = "espa"
-
-
-def _create_xy_data(e: DatasetEnsemble, task: Literal["binary", "count", "density"] = "binary"):
-    data = e.create()
-
-    covcol = "dartsml_has_coverage" if e.target == "darts_mllabels" else "darts_has_coverage"
-    bincol = "dartsml_has_rts" if e.target == "darts_mllabels" else "darts_has_rts"
-    countcol = "dartsml_rts_count" if e.target == "darts_mllabels" else "darts_rts_count"
-    densitycol = "dartsml_rts_density" if e.target == "darts_mllabels" else "darts_rts_density"
-
-    data = data[data[covcol]].reset_index(drop=True)
-
-    cols_to_drop = ["geometry"]
-    if e.target == "darts_mllabels":
-        cols_to_drop += [col for col in data.columns if col.startswith("dartsml_")]
-    else:
-        cols_to_drop += [col for col in data.columns if col.startswith("darts_")]
-    X_data = data.drop(columns=cols_to_drop).dropna()
-    if task == "binary":
-        labels = ["No RTS", "RTS"]
-        y_data = data.loc[X_data.index, bincol]
-    elif task == "count":
-        # Put into n categories (log scaled)
-        y_data = data.loc[X_data.index, countcol]
-        n_categories = 5
-        bins = pd.qcut(y_data, q=n_categories, duplicates="drop").unique().categories
-        # Change the first interval to start at 1 and add a category for 0
-        bins = pd.IntervalIndex.from_tuples(
-            [(-1, 0)] + [(int(interval.left), int(interval.right)) for interval in bins]
-        )
-        print(f"{bins=}")
-        y_data = pd.cut(y_data, bins=bins)
-        labels = [str(v) for v in y_data.sort_values().unique()]
-        y_data = y_data.cat.codes
-    elif task == "density":
-        y_data = data.loc[X_data.index, densitycol]
-        n_categories = 5
-        bins = pd.qcut(y_data, q=n_categories, duplicates="drop").unique().categories
-        print(f"{bins=}")
-        y_data = pd.cut(y_data, bins=bins)
-        labels = [str(v) for v in y_data.sort_values().unique()]
-        y_data = y_data.cat.codes
-    else:
-        raise ValueError(f"Unknown task: {task}")
-    return data, X_data, y_data, labels
 
 
 def _create_clf(
@@ -196,15 +149,7 @@ def random_cv(
 
     """
     print("Creating training data...")
-    _, X_data, y_data, labels = _create_xy_data(dataset_ensemble, task=settings.task)
-    print(f"Using {settings.task}-class classification with {len(labels)} classes: {labels}")
-    print(f"{y_data.describe()=}")
-    X = X_data.to_numpy(dtype="float64")
-    y = y_data.to_numpy(dtype="int8")
-    X, y = torch.asarray(X, device=0), torch.asarray(y, device=0)
-    print(f"{X.shape=}, {y.shape=}")
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-    print(f"{X_train.shape=}, {X_test.shape=}, {y_train.shape=}, {y_test.shape=}")
+    training_data = dataset_ensemble.create_cat_training_dataset(task=settings.task)
 
     clf, param_grid, fit_params = _create_clf(settings)
     print(f"Using model: {settings.model} with parameters: {param_grid}")
@@ -224,14 +169,14 @@ def random_cv(
 
     print(f"Starting RandomizedSearchCV with {search.n_iter} candidates...")
     with stopwatch(f"RandomizedSearchCV fitting for {search.n_iter} candidates"):
-        search.fit(X_train, y_train, **fit_params)
+        search.fit(training_data.X.train, training_data.y.train, **fit_params)
 
     print("Best parameters combination found:")
     best_parameters = search.best_estimator_.get_params()
     for param_name in sorted(param_grid.keys()):
         print(f"{param_name}: {best_parameters[param_name]}")
 
-    test_accuracy = search.score(X_test, y_test)
+    test_accuracy = search.score(training_data.X.test, training_data.y.test)
     print(f"Accuracy of the best parameters using the inner CV of the random search: {search.best_score_:.3f}")
     print(f"Accuracy on test set: {test_accuracy:.3f}")
 
@@ -251,7 +196,7 @@ def random_cv(
         "param_grid": param_grid_serializable,
         "cv_splits": cv.get_n_splits(),
         "metrics": metrics,
-        "classes": labels,
+        "classes": training_data.y.labels,
     }
     settings_file = results_dir / "search_settings.toml"
     print(f"Storing search settings to {settings_file}")
@@ -267,7 +212,7 @@ def random_cv(
     # Store the search results
     results = pd.DataFrame(search.cv_results_)
     # Parse the params into individual columns
-    params = pd.json_normalize(results["params"])
+    params = pd.json_normalize(results["params"])  # ty:ignore[invalid-argument-type]
     # Concatenate the params columns with the original DataFrame
     results = pd.concat([results.drop(columns=["params"]), params], axis=1)
     results_file = results_dir / "search_results.parquet"
@@ -278,7 +223,7 @@ def random_cv(
     if settings.model == "espa":
         best_estimator = search.best_estimator_
         # Annotate the state with xarray metadata
-        features = X_data.columns.tolist()
+        features = training_data.X.data.columns.tolist()
         boxes = list(range(best_estimator.K_))
         box_centers = xr.DataArray(
             best_estimator.S_.cpu().numpy(),
@@ -290,7 +235,7 @@ def random_cv(
         box_assignments = xr.DataArray(
             best_estimator.Lambda_.cpu().numpy(),
             dims=["class", "box"],
-            coords={"class": labels, "box": boxes},
+            coords={"class": training_data.y.labels, "box": boxes},
             name="box_assignments",
             attrs={"description": "Assignments of samples to boxes."},
         )
@@ -317,7 +262,7 @@ def random_cv(
 
     # Predict probabilities for all cells
     print("Predicting probabilities for all cells...")
-    preds = predict_proba(dataset_ensemble, clf=best_estimator, classes=labels)
+    preds = predict_proba(dataset_ensemble, clf=best_estimator, classes=training_data.y.labels)
     preds_file = results_dir / "predicted_probabilities.parquet"
     print(f"Storing predicted probabilities to {preds_file}")
     preds.to_parquet(preds_file)

@@ -4,9 +4,11 @@
 import geopandas as gpd
 import pandas as pd
 import torch
+from cuml.ensemble import RandomForestClassifier
+from entropy import ESPAClassifier
 from rich import pretty, traceback
 from sklearn import set_config
-from sklearn.base import BaseEstimator
+from xgboost.sklearn import XGBClassifier
 
 from entropice.dataset import DatasetEnsemble
 
@@ -16,7 +18,9 @@ pretty.install()
 set_config(array_api_dispatch=True)
 
 
-def predict_proba(e: DatasetEnsemble, clf: BaseEstimator, classes: list) -> gpd.GeoDataFrame:
+def predict_proba(
+    e: DatasetEnsemble, clf: RandomForestClassifier | ESPAClassifier | XGBClassifier, classes: list
+) -> gpd.GeoDataFrame:
     """Get predicted probabilities for each cell.
 
     Args:

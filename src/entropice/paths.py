@@ -6,12 +6,15 @@ import os
 from pathlib import Path
 from typing import Literal
 
-DATA_DIR = Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None)).resolve() / "entropice"
+DATA_DIR = (
+    Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None) or "data").resolve() / "entropice"
+)
 DATA_DIR = Path("/raid/scratch/tohoel001/data/entropice")  # Temporary hardcoding for FAST cluster
 
 GRIDS_DIR = DATA_DIR / "grids"
 FIGURES_DIR = Path("figures")
-DARTS_DIR = DATA_DIR / "darts"
+RTS_DIR = DATA_DIR / "darts-rts"
+RTS_LABELS_DIR = DATA_DIR / "darts-rts-mllabels"
 ERA5_DIR = DATA_DIR / "era5"
 ARCTICDEM_DIR = DATA_DIR / "arcticdem"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
@@ -22,7 +25,7 @@ RESULTS_DIR = DATA_DIR / "results"
 
 GRIDS_DIR.mkdir(parents=True, exist_ok=True)
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
-DARTS_DIR.mkdir(parents=True, exist_ok=True)
+RTS_DIR.mkdir(parents=True, exist_ok=True)
 ERA5_DIR.mkdir(parents=True, exist_ok=True)
 ARCTICDEM_DIR.mkdir(parents=True, exist_ok=True)
 EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -34,9 +37,9 @@ DATASET_ENSEMBLES_DIR.mkdir(parents=True, exist_ok=True)
 
 watermask_file = WATERMASK_DIR / "simplified_water_polygons.shp"
 
-dartsl2_file = DARTS_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
-dartsl2_cov_file = DARTS_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
-darts_ml_training_labels_repo = DARTS_DIR / "ML_training_labels" / "retrogressive_thaw_slumps"
+dartsl2_file = RTS_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
+dartsl2_cov_file = RTS_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
+darts_ml_training_labels_repo = RTS_LABELS_DIR / "ML_training_labels" / "retrogressive_thaw_slumps"
 
 
 def _get_gridname(grid: Literal["hex", "healpix"], level: int) -> str:
@@ -58,9 +61,9 @@ def get_grid_viz_file(grid: Literal["hex", "healpix"], level: int) -> Path:
 def get_darts_rts_file(grid: Literal["hex", "healpix"], level: int, labels: bool = False) -> Path:
     gridname = _get_gridname(grid, level)
     if labels:
-        rtsfile = DARTS_DIR / f"{gridname}_darts-mllabels.parquet"
+        rtsfile = RTS_LABELS_DIR / f"{gridname}_darts-mllabels.parquet"
     else:
-        rtsfile = DARTS_DIR / f"{gridname}_darts.parquet"
+        rtsfile = RTS_DIR / f"{gridname}_darts.parquet"
     return rtsfile
 
 
@@ -107,8 +110,11 @@ def get_train_dataset_file(grid: Literal["hex", "healpix"], level: int) -> Path:
     return dataset_file
 
 
-def get_dataset_cache(eid: str) -> Path:
-    cache_file = DATASET_ENSEMBLES_DIR / f"{eid}_dataset.parquet"
+def get_dataset_cache(eid: str, subset: str | None = None) -> Path:
+    if subset is None:
+        cache_file = DATASET_ENSEMBLES_DIR / f"{eid}_dataset.parquet"
+    else:
+        cache_file = DATASET_ENSEMBLES_DIR / f"{eid}_{subset}_dataset.parquet"
     return cache_file
 
 
@@ -116,7 +122,7 @@ def get_cv_results_dir(
     name: str,
     grid: Literal["hex", "healpix"],
     level: int,
-    task: Literal["binary", "multi"],
+    task: Literal["binary", "count", "density"],
 ) -> Path:
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")

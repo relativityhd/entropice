@@ -72,7 +72,7 @@ def download(grid: Literal["hex", "healpix"], level: int):
     scale_factor = scale_factors[grid][level]
     print(f"Using scale factor of {scale_factor} for grid {grid} at level {level}.")
 
-    for year in track(range(2018, 2025), total=7, description="Processing years..."):
+    for year in track(range(2021, 2025), total=4, description="Processing years..."):
         embedding_collection = ee.ImageCollection("GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL")
         embedding_collection = embedding_collection.filterDate(f"{year}-01-01", f"{year}-12-31")
         aggs = ["mean", "stdDev", "min", "max", "count", "median", "p1", "p5", "p25", "p75", "p95", "p99"]
