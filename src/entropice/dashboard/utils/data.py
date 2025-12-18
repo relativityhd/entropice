@@ -99,3 +99,23 @@ def load_all_training_data(e: DatasetEnsemble) -> dict[str, CategoricalTrainingD
         "count": e.create_cat_training_dataset("count"),
         "density": e.create_cat_training_dataset("density"),
     }
+
+
+@st.cache_data
+def load_source_data(e: DatasetEnsemble, source: str):
+    """Load raw data from a specific source (AlphaEarth, ArcticDEM, or ERA5).
+
+    Args:
+        e: DatasetEnsemble object.
+        source: One of 'AlphaEarth', 'ArcticDEM', 'ERA5-yearly', 'ERA5-seasonal', 'ERA5-shoulder'.
+
+    Returns:
+        xarray.Dataset with the raw data for the specified source.
+
+    """
+    targets = e._read_target()
+
+    # Load the member data lazily to get metadata
+    ds = e._read_member(source, targets, lazy=False)
+
+    return ds, targets

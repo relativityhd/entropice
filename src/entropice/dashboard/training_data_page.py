@@ -2,8 +2,19 @@
 
 import streamlit as st
 
+from entropice.dashboard.plots.source_data import (
+    render_alphaearth_map,
+    render_alphaearth_overview,
+    render_alphaearth_plots,
+    render_arcticdem_map,
+    render_arcticdem_overview,
+    render_arcticdem_plots,
+    render_era5_map,
+    render_era5_overview,
+    render_era5_plots,
+)
 from entropice.dashboard.plots.training_data import render_all_distribution_histograms, render_spatial_map
-from entropice.dashboard.utils.data import load_all_training_data
+from entropice.dashboard.utils.data import load_all_training_data, load_source_data
 from entropice.dataset import DatasetEnsemble
 
 
@@ -107,30 +118,134 @@ def render_training_data_page():
         # Display dataset ID in a styled container
         st.info(f"**Dataset ID:** `{ensemble.id()}`")
 
-        # Load training data for all three tasks
-        train_data_dict = load_all_training_data(ensemble)
+        # Create tabs for different data views
+        tab_names = ["📊 Labels"]
 
-        # Calculate total samples (use binary as reference)
-        total_samples = len(train_data_dict["binary"])
-        train_samples = (train_data_dict["binary"].split == "train").sum().item()
-        test_samples = (train_data_dict["binary"].split == "test").sum().item()
+        # Add tabs for each member
+        for member in ensemble.members:
+            if member == "AlphaEarth":
+                tab_names.append("🌍 AlphaEarth")
+            elif member == "ArcticDEM":
+                tab_names.append("🏔️ ArcticDEM")
+            elif member.startswith("ERA5"):
+                # Group ERA5 temporal variants
+                if "🌡️ ERA5" not in tab_names:
+                    tab_names.append("🌡️ ERA5")
 
-        st.success(f"Loaded {total_samples} samples ({train_samples} train, {test_samples} test) for all three tasks")
+        tabs = st.tabs(tab_names)
 
-        # Render distribution histograms
-        st.markdown("---")
-        render_all_distribution_histograms(train_data_dict)
+        # Labels tab
+        with tabs[0]:
+            st.markdown("### Target Labels Distribution and Spatial Visualization")
 
-        st.markdown("---")
+            # Load training data for all three tasks
+            with st.spinner("Loading training data for all tasks..."):
+                train_data_dict = load_all_training_data(ensemble)
 
-        # Render spatial map (as a fragment for efficient re-rendering)
-        # Extract geometries from the X.data dataframe (which has geometry as a column)
-        # The index should be cell_id
-        binary_dataset = train_data_dict["binary"]
-        assert "geometry" in binary_dataset.dataset.columns, "Geometry column missing in dataset"
+            # Calculate total samples (use binary as reference)
+            total_samples = len(train_data_dict["binary"])
+            train_samples = (train_data_dict["binary"].split == "train").sum().item()
+            test_samples = (train_data_dict["binary"].split == "test").sum().item()
 
-        render_spatial_map(train_data_dict)
+            st.success(
+                f"Loaded {total_samples} samples ({train_samples} train, {test_samples} test) for all three tasks"
+            )
 
-        # Add more components and visualizations as needed for training data.
+            # Render distribution histograms
+            st.markdown("---")
+            render_all_distribution_histograms(train_data_dict)
+
+            st.markdown("---")
+
+            # Render spatial map
+            binary_dataset = train_data_dict["binary"]
+            assert "geometry" in binary_dataset.dataset.columns, "Geometry column missing in dataset"
+
+            render_spatial_map(train_data_dict)
+
+            st.balloons()
+
+        # AlphaEarth tab
+        tab_idx = 1
+        if "AlphaEarth" in ensemble.members:
+            with tabs[tab_idx]:
+                st.markdown("### AlphaEarth Embeddings Analysis")
+
+                with st.spinner("Loading AlphaEarth data..."):
+                    alphaearth_ds, targets = load_source_data(ensemble, "AlphaEarth")
+
+                st.success(f"Loaded AlphaEarth data with {len(alphaearth_ds['cell_ids'])} cells")
+
+                render_alphaearth_overview(alphaearth_ds)
+                render_alphaearth_plots(alphaearth_ds)
+
+                st.markdown("---")
+
+                render_alphaearth_map(alphaearth_ds, targets, ensemble.grid)
+
+                st.balloons()
+
+            tab_idx += 1
+
+        # ArcticDEM tab
+        if "ArcticDEM" in ensemble.members:
+            with tabs[tab_idx]:
+                st.markdown("### ArcticDEM Terrain Analysis")
+
+                with st.spinner("Loading ArcticDEM data..."):
+                    arcticdem_ds, targets = load_source_data(ensemble, "ArcticDEM")
+
+                st.success(f"Loaded ArcticDEM data with {len(arcticdem_ds['cell_ids'])} cells")
+
+                render_arcticdem_overview(arcticdem_ds)
+                render_arcticdem_plots(arcticdem_ds)
+
+                st.markdown("---")
+
+                render_arcticdem_map(arcticdem_ds, targets, ensemble.grid)
+
+                st.balloons()
+
+            tab_idx += 1
+
+        # ERA5 tab (combining all temporal variants)
+        era5_members = [m for m in ensemble.members if m.startswith("ERA5")]
+        if era5_members:
+            with tabs[tab_idx]:
+                st.markdown("### ERA5 Climate Data Analysis")
+
+                # Let user select which ERA5 temporal aggregation to view
+                era5_options = {
+                    "ERA5-yearly": "Yearly",
+                    "ERA5-seasonal": "Seasonal (Winter/Summer)",
+                    "ERA5-shoulder": "Shoulder Seasons (JFM/AMJ/JAS/OND)",
+                }
+
+                available_era5 = {k: v for k, v in era5_options.items() if k in era5_members}
+
+                selected_era5 = st.selectbox(
+                    "Select ERA5 temporal aggregation",
+                    options=list(available_era5.keys()),
+                    format_func=lambda x: available_era5[x],
+                    key="era5_temporal_select",
+                )
+
+                if selected_era5:
+                    temporal_type = selected_era5.split("-")[1]  # 'yearly', 'seasonal', or 'shoulder'
+
+                    with st.spinner(f"Loading {selected_era5} data..."):
+                        era5_ds, targets = load_source_data(ensemble, selected_era5)
+
+                    st.success(f"Loaded {selected_era5} data with {len(era5_ds['cell_ids'])} cells")
+
+                    render_era5_overview(era5_ds, temporal_type)
+                    render_era5_plots(era5_ds, temporal_type)
+
+                    st.markdown("---")
+
+                    render_era5_map(era5_ds, targets, ensemble.grid, temporal_type)
+
+                    st.balloons()
+
     else:
         st.info("Configure the dataset settings in the sidebar and click 'Load Dataset' to begin.")
