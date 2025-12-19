@@ -2,9 +2,237 @@
 
 import streamlit as st
 
+from entropice.dashboard.plots.hyperparameter_analysis import (
+    render_multi_metric_comparison,
+    render_parameter_correlation,
+    render_parameter_distributions,
+    render_performance_summary,
+    render_score_evolution,
+    render_score_vs_parameter,
+    render_top_configurations,
+)
+from entropice.dashboard.utils.data import load_all_training_results
+from entropice.dashboard.utils.training import (
+    format_metric_name,
+    get_available_metrics,
+    get_cv_statistics,
+    get_parameter_space_summary,
+)
+
 
 def render_training_analysis_page():
     """Render the Training Results Analysis page of the dashboard."""
-    st.title("Training Results Analysis")
-    st.write("This page will display analysis of training results and model performance.")
-    # Add more components and visualizations as needed for training results analysis.
+    st.title("🦾 Training Results Analysis")
+
+    # Load all available training results
+    training_results = load_all_training_results()
+
+    if not training_results:
+        st.warning("No training results found. Please run some training experiments first.")
+        st.info("Run training using: `pixi run python -m entropice.training`")
+        return
+
+    # Sidebar: Training run selection
+    with st.sidebar:
+        st.header("Select Training Run")
+
+        # Create selection options
+        training_options = {tr.name: tr for tr in training_results}
+
+        selected_name = st.selectbox(
+            "Training Run",
+            options=list(training_options.keys()),
+            index=0,
+            help="Select a training run to analyze",
+        )
+
+        selected_result = training_options[selected_name]
+
+        st.divider()
+
+        # Display selected run info
+        st.subheader("Run Information")
+        st.write(f"**Task:** {selected_result.settings.get('task', 'Unknown').capitalize()}")
+        st.write(f"**Grid:** {selected_result.settings.get('grid', 'Unknown').capitalize()}")
+        st.write(f"**Level:** {selected_result.settings.get('level', 'Unknown')}")
+        st.write(f"**Model:** {selected_result.settings.get('model', 'Unknown').upper()}")
+        st.write(f"**Trials:** {len(selected_result.results)}")
+        st.write(f"**CV Splits:** {selected_result.settings.get('cv_splits', 'Unknown')}")
+
+        # Refit metric - determine from available metrics
+        available_metrics = get_available_metrics(selected_result.results)
+
+        # Try to get refit metric from settings
+        refit_metric = selected_result.settings.get("refit_metric")
+
+        if not refit_metric or refit_metric not in available_metrics:
+            # Infer from task or use first available metric
+            task = selected_result.settings.get("task", "binary")
+            if task == "binary" and "f1" in available_metrics:
+                refit_metric = "f1"
+            elif "f1_weighted" in available_metrics:
+                refit_metric = "f1_weighted"
+            elif "accuracy" in available_metrics:
+                refit_metric = "accuracy"
+            elif available_metrics:
+                refit_metric = available_metrics[0]
+            else:
+                st.error("No metrics found in results.")
+                return
+
+        st.write(f"**Refit Metric:** {format_metric_name(refit_metric)}")
+
+        st.divider()
+
+        # Metric selection for detailed analysis
+        st.subheader("Analysis Settings")
+
+        available_metrics = get_available_metrics(selected_result.results)
+
+        if refit_metric in available_metrics:
+            default_metric_idx = available_metrics.index(refit_metric)
+        else:
+            default_metric_idx = 0
+
+        selected_metric = st.selectbox(
+            "Primary Metric for Analysis",
+            options=available_metrics,
+            index=default_metric_idx,
+            format_func=format_metric_name,
+            help="Select the metric to focus on for detailed analysis",
+        )
+
+        # Top N configurations
+        top_n = st.slider(
+            "Top N Configurations",
+            min_value=5,
+            max_value=50,
+            value=10,
+            step=5,
+            help="Number of top configurations to display",
+        )
+
+    # Main content area
+    results = selected_result.results
+    settings = selected_result.settings
+
+    # Performance Summary Section
+    st.header("📊 Performance Overview")
+
+    render_performance_summary(results, refit_metric)
+
+    st.divider()
+
+    # Quick Statistics
+    st.header("📈 Cross-Validation Statistics")
+
+    cv_stats = get_cv_statistics(results, selected_metric)
+
+    if cv_stats:
+        col1, col2, col3, col4, col5 = st.columns(5)
+
+        with col1:
+            st.metric("Best Score", f"{cv_stats['best_score']:.4f}")
+
+        with col2:
+            st.metric("Mean Score", f"{cv_stats['mean_score']:.4f}")
+
+        with col3:
+            st.metric("Std Dev", f"{cv_stats['std_score']:.4f}")
+
+        with col4:
+            st.metric("Worst Score", f"{cv_stats['worst_score']:.4f}")
+
+        with col5:
+            st.metric("Median Score", f"{cv_stats['median_score']:.4f}")
+
+        if "mean_cv_std" in cv_stats:
+            st.info(f"**Mean CV Std:** {cv_stats['mean_cv_std']:.4f} - Average standard deviation across CV folds")
+
+    st.divider()
+
+    # Score Evolution
+    st.header("📉 Training Progress")
+
+    render_score_evolution(results, selected_metric)
+
+    st.divider()
+
+    # Parameter Space Exploration
+    st.header("🔍 Parameter Space Analysis")
+
+    # Show parameter space summary
+    with st.expander("📋 Parameter Space Summary", expanded=False):
+        param_summary = get_parameter_space_summary(results)
+        if not param_summary.empty:
+            st.dataframe(param_summary, hide_index=True, use_container_width=True)
+        else:
+            st.info("No parameter information available.")
+
+    # Parameter distributions
+    render_parameter_distributions(results)
+
+    st.divider()
+
+    # Score vs Parameters
+    st.header("🎯 Parameter Impact Analysis")
+
+    render_score_vs_parameter(results, selected_metric)
+
+    st.divider()
+
+    # Parameter Correlation
+    st.header("🔗 Parameter Correlation Analysis")
+
+    render_parameter_correlation(results, selected_metric)
+
+    st.divider()
+
+    # Multi-Metric Comparison
+    if len(available_metrics) >= 2:
+        st.header("📊 Multi-Metric Analysis")
+
+        render_multi_metric_comparison(results)
+
+        st.divider()
+
+    # Top Configurations
+    st.header("🏆 Top Performing Configurations")
+
+    render_top_configurations(results, selected_metric, top_n)
+
+    st.divider()
+
+    # Raw Data Export
+    with st.expander("💾 Export Data", expanded=False):
+        st.subheader("Download Results")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            # Download full results as CSV
+            csv_data = results.to_csv(index=False)
+            st.download_button(
+                label="📥 Download Full Results (CSV)",
+                data=csv_data,
+                file_name=f"{selected_result.path.name}_results.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        with col2:
+            # Download settings as text
+            import json
+
+            settings_json = json.dumps(settings, indent=2)
+            st.download_button(
+                label="⚙️ Download Settings (JSON)",
+                data=settings_json,
+                file_name=f"{selected_result.path.name}_settings.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+        # Show raw data preview
+        st.subheader("Raw Data Preview")
+        st.dataframe(results.head(100), use_container_width=True)

@@ -118,6 +118,42 @@ def render_training_data_page():
         # Display dataset ID in a styled container
         st.info(f"**Dataset ID:** `{ensemble.id()}`")
 
+        # Display dataset statistics
+        st.markdown("---")
+        st.subheader("📈 Dataset Statistics")
+
+        with st.spinner("Computing dataset statistics..."):
+            stats = ensemble.get_stats()
+
+        # Display target information
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric(label="Target", value=stats["target"].replace("darts_", ""))
+        with col2:
+            st.metric(label="Number of Target Samples", value=f"{stats['num_target_samples']:,}")
+
+        # Display member statistics
+        st.markdown("**Member Statistics:**")
+
+        for member, member_stats in stats["members"].items():
+            with st.expander(f"📦 {member}", expanded=False):
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.markdown(f"**Number of Features:** {member_stats['num_features']}")
+                    st.markdown(f"**Number of Variables:** {member_stats['num_variables']}")
+                with col2:
+                    st.markdown(f"**Dimensions:** `{member_stats['dimensions']}`")
+
+                # Display variables as a compact list
+                st.markdown(f"**Variables ({member_stats['num_variables']}):**")
+                vars_str = ", ".join([f"`{v}`" for v in member_stats["variables"]])
+                st.markdown(vars_str)
+
+        # Display total features
+        st.metric(label="🎯 Total Number of Features", value=f"{stats['total_features']:,}")
+
+        st.markdown("---")
+
         # Create tabs for different data views
         tab_names = ["📊 Labels"]
 

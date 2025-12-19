@@ -283,25 +283,52 @@ class DatasetEnsemble:
         arcticdem_df.columns = [f"arcticdem_{var}_{agg}" for var, agg in arcticdem_df.columns]
         return arcticdem_df
 
-    def print_stats(self):
-        targets = self._read_target()
-        print(f"=== Target: {self.target}")
-        print(f"\tNumber of target samples: {len(targets)}")
+    def get_stats(self) -> dict:
+        """Get dataset statistics.
 
-        n_cols = 2 if self.add_lonlat else 0  # Lat and Lon
+        Returns:
+            dict: Dictionary containing target stats, member stats, and total features count.
+
+        """
+        targets = self._read_target()
+        stats = {
+            "target": self.target,
+            "num_target_samples": len(targets),
+            "members": {},
+            "total_features": 2 if self.add_lonlat else 0,  # Lat and Lon
+        }
+
         for member in self.members:
             ds = self._read_member(member, targets, lazy=True)
-            print(f"=== Member: {member}")
-            print(f"\tVariables ({len(ds.data_vars)}): {list(ds.data_vars)}")
-            print(f"\tDimensions: {dict(ds.sizes)}")
-            print(f"\tCoordinates: {list(ds.coords)}")
             n_cols_member = len(ds.data_vars)
             for dim in ds.sizes:
                 if dim != "cell_ids":
                     n_cols_member *= ds.sizes[dim]
-            print(f"\tNumber of features from member: {n_cols_member}")
-            n_cols += n_cols_member
-        print(f"=== Total number of features in dataset: {n_cols}")
+
+            stats["members"][member] = {
+                "variables": list(ds.data_vars),
+                "num_variables": len(ds.data_vars),
+                "dimensions": dict(ds.sizes),
+                "coordinates": list(ds.coords),
+                "num_features": n_cols_member,
+            }
+            stats["total_features"] += n_cols_member
+
+        return stats
+
+    def print_stats(self):
+        stats = self.get_stats()
+        print(f"=== Target: {stats['target']}")
+        print(f"\tNumber of target samples: {stats['num_target_samples']}")
+
+        for member, member_stats in stats["members"].items():
+            print(f"=== Member: {member}")
+            print(f"\tVariables ({member_stats['num_variables']}): {member_stats['variables']}")
+            print(f"\tDimensions: {member_stats['dimensions']}")
+            print(f"\tCoordinates: {member_stats['coordinates']}")
+            print(f"\tNumber of features from member: {member_stats['num_features']}")
+
+        print(f"=== Total number of features in dataset: {stats['total_features']}")
 
     @lru_cache(maxsize=1)
     def create(self, filter_target_col: str | None = None, cache_mode: Literal["n", "o", "r"] = "r") -> pd.DataFrame:
