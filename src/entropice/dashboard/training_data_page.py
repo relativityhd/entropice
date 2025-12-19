@@ -163,8 +163,6 @@ def render_training_data_page():
 
             render_spatial_map(train_data_dict)
 
-            st.balloons()
-
         # AlphaEarth tab
         tab_idx = 1
         if "AlphaEarth" in ensemble.members:
@@ -181,9 +179,14 @@ def render_training_data_page():
 
                 st.markdown("---")
 
-                render_alphaearth_map(alphaearth_ds, targets, ensemble.grid)
-
-                st.balloons()
+                if (ensemble.grid == "hex" and ensemble.level == 6) or (
+                    ensemble.grid == "healpix" and ensemble.level == 10
+                ):
+                    st.warning(
+                        "🗺️ Spatial map rendering is disabled for this grid configuration (hex-6 or healpix-10) due to performance considerations."
+                    )
+                else:
+                    render_alphaearth_map(alphaearth_ds, targets, ensemble.grid)
 
             tab_idx += 1
 
@@ -202,9 +205,14 @@ def render_training_data_page():
 
                 st.markdown("---")
 
-                render_arcticdem_map(arcticdem_ds, targets, ensemble.grid)
-
-                st.balloons()
+                if (ensemble.grid == "hex" and ensemble.level == 6) or (
+                    ensemble.grid == "healpix" and ensemble.level == 10
+                ):
+                    st.warning(
+                        "🗺️ Spatial map rendering is disabled for this grid configuration (hex-6 or healpix-10) due to performance considerations."
+                    )
+                else:
+                    render_arcticdem_map(arcticdem_ds, targets, ensemble.grid)
 
             tab_idx += 1
 
@@ -243,9 +251,17 @@ def render_training_data_page():
 
                     st.markdown("---")
 
-                    render_era5_map(era5_ds, targets, ensemble.grid, temporal_type)
+                    if (ensemble.grid == "hex" and ensemble.level == 6) or (
+                        ensemble.grid == "healpix" and ensemble.level == 10
+                    ):
+                        st.warning(
+                            "🗺️ Spatial map rendering is disabled for this grid configuration (hex-6 or healpix-10) due to performance considerations."
+                        )
+                    else:
+                        render_era5_map(era5_ds, targets, ensemble.grid, temporal_type)
 
-                    st.balloons()
+        # Show balloons once after all tabs are rendered
+        st.balloons()
 
     else:
         st.info("Configure the dataset settings in the sidebar and click 'Load Dataset' to begin.")

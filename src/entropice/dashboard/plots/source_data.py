@@ -173,7 +173,7 @@ def render_alphaearth_plots(ds: xr.Dataset):
         hovermode="x unified",
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Band statistics
     with st.expander("📈 Statistics by Embedding Band", expanded=False):
@@ -194,7 +194,7 @@ def render_alphaearth_plots(ds: xr.Dataset):
             )
 
         band_df = pd.DataFrame(band_stats)
-        st.dataframe(band_df, use_container_width=True, hide_index=True)
+        st.dataframe(band_df, width="stretch", hide_index=True)
 
         if len(ds["band"]) > 10:
             st.info(f"Showing first 10 of {len(ds['band'])} embedding dimensions")
@@ -250,7 +250,7 @@ def render_arcticdem_overview(ds: xr.Dataset):
         )
 
     stats_df = pd.DataFrame(var_stats)
-    st.dataframe(stats_df, use_container_width=True, hide_index=True)
+    st.dataframe(stats_df, width="stretch", hide_index=True)
 
 
 @st.fragment
@@ -296,7 +296,7 @@ def render_arcticdem_plots(ds: xr.Dataset):
             height=400,
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
 
 def render_era5_overview(ds: xr.Dataset, temporal_type: str):
@@ -362,7 +362,7 @@ def render_era5_overview(ds: xr.Dataset, temporal_type: str):
         )
 
     stats_df = pd.DataFrame(var_stats)
-    st.dataframe(stats_df, use_container_width=True, hide_index=True)
+    st.dataframe(stats_df, width="stretch", hide_index=True)
 
 
 @st.fragment
@@ -416,7 +416,7 @@ def render_era5_plots(ds: xr.Dataset, temporal_type: str):
             hovermode="x unified",
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
 
 @st.fragment

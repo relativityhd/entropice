@@ -90,7 +90,16 @@ def bin_values(
     non_none_values = values[~none_mask]
 
     assert len(non_none_values) > 5, "Not enough non-none values to create bins."
-    binned_non_none = pd.qcut(non_none_values, q=5, labels=labels[1:]).cat.set_categories(labels, ordered=True)
+
+    # Create bins without labels first to handle duplicates
+    binned_non_none = pd.qcut(non_none_values, q=5, labels=False, duplicates="drop")
+
+    # Map the bin indices to labels, using only as many labels as bins created
+    n_bins = binned_non_none.max() + 1  # bins are 0-indexed
+    active_labels = labels[1 : 1 + n_bins]  # Skip "None" and take n_bins labels
+    binned_non_none = binned_non_none.map(dict(enumerate(active_labels))).astype("category")
+    binned_non_none = binned_non_none.cat.set_categories(labels, ordered=True)
+
     binned = pd.Series(index=values.index, dtype="category")
     binned = binned.cat.set_categories(labels, ordered=True)
     binned.update(binned_non_none)
