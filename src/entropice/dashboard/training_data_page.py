@@ -125,32 +125,61 @@ def render_training_data_page():
         with st.spinner("Computing dataset statistics..."):
             stats = ensemble.get_stats()
 
-        # Display target information
-        col1, col2 = st.columns(2)
+        # High-level summary metrics
+        col1, col2, col3 = st.columns(3)
         with col1:
-            st.metric(label="Target", value=stats["target"].replace("darts_", ""))
+            st.metric(label="Total Samples", value=f"{stats['num_target_samples']:,}")
         with col2:
-            st.metric(label="Number of Target Samples", value=f"{stats['num_target_samples']:,}")
+            st.metric(label="Total Features", value=f"{stats['total_features']:,}")
+        with col3:
+            st.metric(label="Data Sources", value=len(stats["members"]))
 
-        # Display member statistics
-        st.markdown("**Member Statistics:**")
+        # Detailed member statistics in expandable section
+        with st.expander("📦 Data Source Details", expanded=False):
+            for member, member_stats in stats["members"].items():
+                st.markdown(f"### {member}")
 
-        for member, member_stats in stats["members"].items():
-            with st.expander(f"📦 {member}", expanded=False):
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.markdown(f"**Number of Features:** {member_stats['num_features']}")
-                    st.markdown(f"**Number of Variables:** {member_stats['num_variables']}")
-                with col2:
-                    st.markdown(f"**Dimensions:** `{member_stats['dimensions']}`")
+                # Create metrics for this member
+                metric_cols = st.columns(4)
+                with metric_cols[0]:
+                    st.metric("Features", member_stats["num_features"])
+                with metric_cols[1]:
+                    st.metric("Variables", member_stats["num_variables"])
+                with metric_cols[2]:
+                    # Display dimensions in a more readable format
+                    dim_str = " × ".join([f"{dim}" for dim in member_stats["dimensions"].values()])
+                    st.metric("Shape", dim_str)
+                with metric_cols[3]:
+                    # Calculate total data points
+                    total_points = 1
+                    for dim_size in member_stats["dimensions"].values():
+                        total_points *= dim_size
+                    st.metric("Data Points", f"{total_points:,}")
 
-                # Display variables as a compact list
-                st.markdown(f"**Variables ({member_stats['num_variables']}):**")
-                vars_str = ", ".join([f"`{v}`" for v in member_stats["variables"]])
-                st.markdown(vars_str)
+                # Show variables as colored badges
+                st.markdown("**Variables:**")
+                vars_html = " ".join(
+                    [
+                        f'<span style="background-color: #e3f2fd; color: #1976d2; padding: 4px 8px; '
+                        f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">{v}</span>'
+                        for v in member_stats["variables"]
+                    ]
+                )
+                st.markdown(vars_html, unsafe_allow_html=True)
 
-        # Display total features
-        st.metric(label="🎯 Total Number of Features", value=f"{stats['total_features']:,}")
+                # Show dimension details
+                st.markdown("**Dimensions:**")
+                dim_html = " ".join(
+                    [
+                        f'<span style="background-color: #f3e5f5; color: #7b1fa2; padding: 4px 8px; '
+                        f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">'
+                        f"{dim_name}: {dim_size}</span>"
+                        for dim_name, dim_size in member_stats["dimensions"].items()
+                    ]
+                )
+                st.markdown(dim_html, unsafe_allow_html=True)
+
+                st.markdown("---")
 
         st.markdown("---")
 
