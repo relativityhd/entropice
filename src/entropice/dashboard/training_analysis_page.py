@@ -3,12 +3,11 @@
 import streamlit as st
 
 from entropice.dashboard.plots.hyperparameter_analysis import (
+    render_binned_parameter_space,
     render_multi_metric_comparison,
     render_parameter_correlation,
     render_parameter_distributions,
     render_performance_summary,
-    render_score_evolution,
-    render_score_vs_parameter,
     render_top_configurations,
 )
 from entropice.dashboard.utils.data import load_all_training_results
@@ -50,16 +49,9 @@ def render_training_analysis_page():
 
         st.divider()
 
-        # Display selected run info
-        st.subheader("Run Information")
-        st.write(f"**Task:** {selected_result.settings.get('task', 'Unknown').capitalize()}")
-        st.write(f"**Grid:** {selected_result.settings.get('grid', 'Unknown').capitalize()}")
-        st.write(f"**Level:** {selected_result.settings.get('level', 'Unknown')}")
-        st.write(f"**Model:** {selected_result.settings.get('model', 'Unknown').upper()}")
-        st.write(f"**Trials:** {len(selected_result.results)}")
-        st.write(f"**CV Splits:** {selected_result.settings.get('cv_splits', 'Unknown')}")
+        # Metric selection for detailed analysis
+        st.subheader("Analysis Settings")
 
-        # Refit metric - determine from available metrics
         available_metrics = get_available_metrics(selected_result.results)
 
         # Try to get refit metric from settings
@@ -79,15 +71,6 @@ def render_training_analysis_page():
             else:
                 st.error("No metrics found in results.")
                 return
-
-        st.write(f"**Refit Metric:** {format_metric_name(refit_metric)}")
-
-        st.divider()
-
-        # Metric selection for detailed analysis
-        st.subheader("Analysis Settings")
-
-        available_metrics = get_available_metrics(selected_result.results)
 
         if refit_metric in available_metrics:
             default_metric_idx = available_metrics.index(refit_metric)
@@ -111,6 +94,27 @@ def render_training_analysis_page():
             step=5,
             help="Number of top configurations to display",
         )
+
+    # Main content area - Run Information at the top
+    st.header("📋 Run Information")
+
+    col1, col2, col3, col4, col5, col6 = st.columns(6)
+    with col1:
+        st.metric("Task", selected_result.settings.get("task", "Unknown").capitalize())
+    with col2:
+        st.metric("Grid", selected_result.settings.get("grid", "Unknown").capitalize())
+    with col3:
+        st.metric("Level", selected_result.settings.get("level", "Unknown"))
+    with col4:
+        st.metric("Model", selected_result.settings.get("model", "Unknown").upper())
+    with col5:
+        st.metric("Trials", len(selected_result.results))
+    with col6:
+        st.metric("CV Splits", selected_result.settings.get("cv_splits", "Unknown"))
+
+    st.caption(f"**Refit Metric:** {format_metric_name(refit_metric)}")
+
+    st.divider()
 
     # Main content area
     results = selected_result.results
@@ -151,14 +155,7 @@ def render_training_analysis_page():
 
     st.divider()
 
-    # Score Evolution
-    st.header("📉 Training Progress")
-
-    render_score_evolution(results, selected_metric)
-
-    st.divider()
-
-    # Parameter Space Exploration
+    # Parameter Space Analysis
     st.header("🔍 Parameter Space Analysis")
 
     # Show parameter space summary
@@ -170,19 +167,17 @@ def render_training_analysis_page():
             st.info("No parameter information available.")
 
     # Parameter distributions
+    st.subheader("📈 Parameter Distributions")
     render_parameter_distributions(results)
 
-    st.divider()
-
-    # Score vs Parameters
-    st.header("🎯 Parameter Impact Analysis")
-
-    render_score_vs_parameter(results, selected_metric)
+    # Binned parameter space plots
+    st.subheader("🎨 Binned Parameter Space")
+    render_binned_parameter_space(results, selected_metric)
 
     st.divider()
 
     # Parameter Correlation
-    st.header("🔗 Parameter Correlation Analysis")
+    st.header("🔗 Parameter Correlation")
 
     render_parameter_correlation(results, selected_metric)
 
@@ -190,7 +185,7 @@ def render_training_analysis_page():
 
     # Multi-Metric Comparison
     if len(available_metrics) >= 2:
-        st.header("📊 Multi-Metric Analysis")
+        st.header("📊 Multi-Metric Comparison")
 
         render_multi_metric_comparison(results)
 

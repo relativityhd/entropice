@@ -12,6 +12,8 @@ from shapely.geometry import shape
 
 from entropice.dashboard.plots.colors import get_cmap
 
+# TODO: Rename "Aggregation" to "Pixel-to-cell Aggregation" to differantiate from temporal aggregations
+
 
 def _fix_hex_geometry(geom):
     """Fix hexagon geometry crossing the antimeridian."""
