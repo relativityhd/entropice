@@ -2,6 +2,7 @@
 
 import streamlit as st
 
+from entropice import grids
 from entropice.dashboard.plots.source_data import (
     render_alphaearth_map,
     render_alphaearth_overview,
@@ -9,6 +10,7 @@ from entropice.dashboard.plots.source_data import (
     render_arcticdem_map,
     render_arcticdem_overview,
     render_arcticdem_plots,
+    render_areas_map,
     render_era5_map,
     render_era5_overview,
     render_era5_plots,
@@ -184,7 +186,7 @@ def render_training_data_page():
         st.markdown("---")
 
         # Create tabs for different data views
-        tab_names = ["📊 Labels"]
+        tab_names = ["📊 Labels", "📐 Areas"]
 
         # Add tabs for each member
         for member in ensemble.members:
@@ -228,8 +230,50 @@ def render_training_data_page():
 
             render_spatial_map(train_data_dict)
 
+        # Areas tab
+        with tabs[1]:
+            st.markdown("### Grid Cell Areas and Land/Water Distribution")
+
+            st.markdown(
+                "This visualization shows the spatial distribution of cell areas, land areas, "
+                "water areas, and land ratio across the grid. The grid has been filtered to "
+                "include only cells in the permafrost region (>50° latitude, <85° latitude) "
+                "with >10% land coverage."
+            )
+
+            # Load grid data
+            grid_gdf = grids.open(ensemble.grid, ensemble.level)
+
+            st.success(
+                f"Loaded {len(grid_gdf)} grid cells with areas ranging from "
+                f"{grid_gdf['cell_area'].min():.2f} to {grid_gdf['cell_area'].max():.2f} km²"
+            )
+
+            # Show summary statistics
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.metric("Total Cells", f"{len(grid_gdf):,}")
+            with col2:
+                st.metric("Avg Cell Area", f"{grid_gdf['cell_area'].mean():.2f} km²")
+            with col3:
+                st.metric("Avg Land Ratio", f"{grid_gdf['land_ratio'].mean():.1%}")
+            with col4:
+                total_land = grid_gdf["land_area"].sum()
+                st.metric("Total Land Area", f"{total_land:,.0f} km²")
+
+            st.markdown("---")
+
+            if (ensemble.grid == "hex" and ensemble.level == 6) or (
+                ensemble.grid == "healpix" and ensemble.level == 10
+            ):
+                st.warning(
+                    "🗺️ Spatial map rendering is disabled for this grid configuration (hex-6 or healpix-10) due to performance considerations."
+                )
+            else:
+                render_areas_map(grid_gdf, ensemble.grid)
+
         # AlphaEarth tab
-        tab_idx = 1
+        tab_idx = 2
         if "AlphaEarth" in ensemble.members:
             with tabs[tab_idx]:
                 st.markdown("### AlphaEarth Embeddings Analysis")

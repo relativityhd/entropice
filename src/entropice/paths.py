@@ -9,7 +9,7 @@ from typing import Literal
 DATA_DIR = (
     Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None) or "data").resolve() / "entropice"
 )
-DATA_DIR = Path("/raid/scratch/tohoel001/data/entropice")  # Temporary hardcoding for FAST cluster
+# DATA_DIR = Path("/raid/scratch/tohoel001/data/entropice")  # Temporary hardcoding for FAST cluster
 
 GRIDS_DIR = DATA_DIR / "grids"
 FIGURES_DIR = Path("figures")
@@ -110,7 +110,9 @@ def get_train_dataset_file(grid: Literal["hex", "healpix"], level: int) -> Path:
     return dataset_file
 
 
-def get_dataset_cache(eid: str, subset: str | None = None) -> Path:
+def get_dataset_cache(eid: str, subset: str | None = None, batch: tuple[int, int] | None = None) -> Path:
+    if batch is not None:
+        eid = f"{eid}_batch{batch[0]}-{batch[1]}"
     if subset is None:
         cache_file = DATASET_ENSEMBLES_DIR / f"{eid}_dataset.parquet"
     else:

@@ -14,12 +14,15 @@ Naming conventions:
 
 import hashlib
 import json
+from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
 from functools import cached_property, lru_cache
-from typing import Literal
+from typing import Literal, TypedDict
 
+import cupy as cp
 import cyclopts
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import seaborn as sns
 import torch
@@ -110,8 +113,8 @@ def bin_values(
 @dataclass(frozen=True, eq=False)
 class DatasetLabels:
     binned: pd.Series
-    train: torch.Tensor
-    test: torch.Tensor
+    train: torch.Tensor | np.ndarray | cp.ndarray
+    test: torch.Tensor | np.ndarray | cp.ndarray
     raw_values: pd.Series
 
     @cached_property
@@ -135,8 +138,8 @@ class DatasetLabels:
 @dataclass(frozen=True, eq=False)
 class DatasetInputs:
     data: pd.DataFrame
-    train: torch.Tensor
-    test: torch.Tensor
+    train: torch.Tensor | np.ndarray | cp.ndarray
+    test: torch.Tensor | np.ndarray | cp.ndarray
 
 
 @dataclass(frozen=True)
@@ -149,6 +152,13 @@ class CategoricalTrainingDataset:
 
     def __len__(self):
         return len(self.z)
+
+
+class DatasetStats(TypedDict):
+    target: str
+    num_target_samples: int
+    members: dict[str, dict[str, object]]
+    total_features: int
 
 
 @cyclopts.Parameter("*")
@@ -283,15 +293,15 @@ class DatasetEnsemble:
         arcticdem_df.columns = [f"arcticdem_{var}_{agg}" for var, agg in arcticdem_df.columns]
         return arcticdem_df
 
-    def get_stats(self) -> dict:
+    def get_stats(self) -> DatasetStats:
         """Get dataset statistics.
 
         Returns:
-            dict: Dictionary containing target stats, member stats, and total features count.
+            DatasetStats: Dictionary containing target stats, member stats, and total features count.
 
         """
         targets = self._read_target()
-        stats = {
+        stats: DatasetStats = {
             "target": self.target,
             "num_target_samples": len(targets),
             "members": {},
@@ -365,11 +375,64 @@ class DatasetEnsemble:
             print(f"Saved dataset to cache at {cache_file}.")
         return dataset
 
-    def create_cat_training_dataset(self, task: Task) -> CategoricalTrainingDataset:
+    def create_batches(
+        self,
+        batch_size: int,
+        filter_target_col: str | None = None,
+        cache_mode: Literal["n", "o", "r"] = "r",
+    ) -> Generator[pd.DataFrame]:
+        targets = self._read_target()
+        if len(targets) == 0:
+            raise ValueError("No target samples found.")
+        elif len(targets) < batch_size:
+            yield self.create(filter_target_col=filter_target_col, cache_mode=cache_mode)
+            return
+
+        if filter_target_col is not None:
+            targets = targets.loc[targets[filter_target_col]]
+
+        for i in range(0, len(targets), batch_size):
+            # n: no cache, o: overwrite cache, r: read cache if exists
+            cache_file = entropice.paths.get_dataset_cache(
+                self.id(), subset=filter_target_col, batch=(i, i + batch_size)
+            )
+            if cache_mode == "r" and cache_file.exists():
+                dataset = gpd.read_parquet(cache_file)
+                print(
+                    f"Loaded cached dataset from {cache_file} with {len(dataset)} samples"
+                    f" and {len(dataset.columns)} features."
+                )
+                yield dataset
+            else:
+                targets_batch = targets.iloc[i : i + batch_size]
+
+                member_dfs = []
+                for member in self.members:
+                    if member.startswith("ERA5"):
+                        era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
+                        member_dfs.append(self._prep_era5(targets_batch, era5_agg))
+                    elif member == "AlphaEarth":
+                        member_dfs.append(self._prep_embeddings(targets_batch))
+                    elif member == "ArcticDEM":
+                        member_dfs.append(self._prep_arcticdem(targets_batch))
+                    else:
+                        raise NotImplementedError(f"Member {member} not implemented.")
+
+                dataset = targets_batch.set_index("cell_id").join(member_dfs)
+                print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
+                if cache_mode in ["o", "r"]:
+                    dataset.to_parquet(cache_file)
+                    print(f"Saved dataset to cache at {cache_file}.")
+                yield dataset
+
+    def create_cat_training_dataset(
+        self, task: Task, device: Literal["cpu", "cuda", "torch"]
+    ) -> CategoricalTrainingDataset:
         """Create a categorical dataset for training.
 
         Args:
             task (Task): Task type.
+            device (Literal["cpu", "cuda", "torch"]): Device to load tensors onto.
 
         Returns:
             CategoricalTrainingDataset: The prepared categorical training dataset.
@@ -414,10 +477,23 @@ class DatasetEnsemble:
         split.loc[test_idx] = "test"
         split = split.astype("category")
 
-        X_train = torch.asarray(model_inputs.loc[train_idx].to_numpy(dtype="float64"), device=0)
-        X_test = torch.asarray(model_inputs.loc[test_idx].to_numpy(dtype="float64"), device=0)
-        y_train = torch.asarray(binned.loc[train_idx].cat.codes.to_numpy(dtype="int64"), device=0)
-        y_test = torch.asarray(binned.loc[test_idx].cat.codes.to_numpy(dtype="int64"), device=0)
+        X_train = model_inputs.loc[train_idx].to_numpy(dtype="float64")
+        X_test = model_inputs.loc[test_idx].to_numpy(dtype="float64")
+        y_train = binned.loc[train_idx].cat.codes.to_numpy(dtype="int64")
+        y_test = binned.loc[test_idx].cat.codes.to_numpy(dtype="int64")
+
+        if device == "cuda":
+            X_train = cp.asarray(X_train)
+            X_test = cp.asarray(X_test)
+            y_train = cp.asarray(y_train)
+            y_test = cp.asarray(y_test)
+        elif device == "torch":
+            X_train = torch.from_numpy(X_train)
+            X_test = torch.from_numpy(X_test)
+            y_train = torch.from_numpy(y_train)
+            y_test = torch.from_numpy(y_test)
+        else:
+            assert device == "cpu", "Invalid device specified."
 
         return CategoricalTrainingDataset(
             dataset=dataset.to_crs("EPSG:4326"),

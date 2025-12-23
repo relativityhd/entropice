@@ -4,6 +4,7 @@ import pickle
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+import cupy as cp
 import cyclopts
 import pandas as pd
 import toml
@@ -14,7 +15,6 @@ from entropy import ESPAClassifier
 from rich import pretty, traceback
 from scipy.stats import loguniform, randint
 from scipy.stats._distn_infrastructure import rv_continuous_frozen, rv_discrete_frozen
-from sklearn import set_config
 from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
 from xgboost.sklearn import XGBClassifier
@@ -26,7 +26,9 @@ from entropice.paths import get_cv_results_dir
 traceback.install()
 pretty.install()
 
-set_config(array_api_dispatch=True)
+# Disabled array_api_dispatch to avoid namespace conflicts between NumPy and CuPy
+# when using XGBoost with device="cuda"
+# set_config(array_api_dispatch=True)
 
 cli = cyclopts.App("entropice-training", config=cyclopts.config.Toml("training-config.toml"))  # ty:ignore[invalid-argument-type]
 
@@ -85,8 +87,8 @@ def _create_clf(
             objective="multi:softprob" if settings.task != "binary" else "binary:logistic",
             eval_metric="mlogloss" if settings.task != "binary" else "logloss",
             random_state=42,
-            tree_method="gpu_hist",
-            device="cuda",
+            tree_method="hist",
+            device="gpu",  # Using CPU to avoid CuPy/NumPy namespace conflicts in sklearn metrics
         )
         fit_params = {}
     elif settings.model == "rf":
@@ -98,11 +100,10 @@ def _create_clf(
         fit_params = {}
     elif settings.model == "knn":
         param_grid = {
-            "n_neighbors": randint(3, 15),
+            "n_neighbors": randint(10, 200),
             "weights": ["uniform", "distance"],
-            "algorithm": ["brute", "kd_tree", "ball_tree"],
         }
-        clf = KNeighborsClassifier(random_state=42)
+        clf = KNeighborsClassifier()
         fit_params = {}
     else:
         raise ValueError(f"Unknown model: {settings.model}")
@@ -148,8 +149,9 @@ def random_cv(
         task (Literal["binary", "count", "density"], optional): The classification task type. Defaults to "binary".
 
     """
+    device = "torch" if settings.model in ["espa"] else "cuda"
     print("Creating training data...")
-    training_data = dataset_ensemble.create_cat_training_dataset(task=settings.task)
+    training_data = dataset_ensemble.create_cat_training_dataset(task=settings.task, device=device)
 
     clf, param_grid, fit_params = _create_clf(settings)
     print(f"Using model: {settings.model} with parameters: {param_grid}")
@@ -159,7 +161,7 @@ def random_cv(
         clf,
         param_grid,
         n_iter=settings.n_iter,
-        n_jobs=8,
+        n_jobs=1,
         cv=cv,
         random_state=42,
         verbose=10,
@@ -169,14 +171,25 @@ def random_cv(
 
     print(f"Starting RandomizedSearchCV with {search.n_iter} candidates...")
     with stopwatch(f"RandomizedSearchCV fitting for {search.n_iter} candidates"):
-        search.fit(training_data.X.train, training_data.y.train, **fit_params)
+        y_train = (
+            training_data.y.train.get()
+            if settings.model == "xgboost" and isinstance(training_data.y.train, cp.ndarray)
+            else training_data.y.train
+        )
+        search.fit(training_data.X.train, y_train, **fit_params)
 
     print("Best parameters combination found:")
-    best_parameters = search.best_estimator_.get_params()
+    best_estimator = search.best_estimator_
+    best_parameters = best_estimator.get_params()
     for param_name in sorted(param_grid.keys()):
         print(f"{param_name}: {best_parameters[param_name]}")
 
-    test_accuracy = search.score(training_data.X.test, training_data.y.test)
+    y_test = (
+        training_data.y.test.get()
+        if settings.model == "xgboost" and isinstance(training_data.y.test, cp.ndarray)
+        else training_data.y.test
+    )
+    test_accuracy = search.score(training_data.X.test, y_test)
     print(f"Accuracy of the best parameters using the inner CV of the random search: {search.best_score_:.3f}")
     print(f"Accuracy on test set: {test_accuracy:.3f}")
 
@@ -207,7 +220,7 @@ def random_cv(
     best_model_file = results_dir / "best_estimator_model.pkl"
     print(f"Storing best estimator model to {best_model_file}")
     with open(best_model_file, "wb") as f:
-        pickle.dump(search.best_estimator_, f, protocol=pickle.HIGHEST_PROTOCOL)
+        pickle.dump(best_estimator, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     # Store the search results
     results = pd.DataFrame(search.cv_results_)
@@ -220,10 +233,10 @@ def random_cv(
     results.to_parquet(results_file)
 
     # Get the inner state of the best estimator
+    features = training_data.X.data.columns.tolist()
+
     if settings.model == "espa":
-        best_estimator = search.best_estimator_
         # Annotate the state with xarray metadata
-        features = training_data.X.data.columns.tolist()
         boxes = list(range(best_estimator.K_))
         box_centers = xr.DataArray(
             best_estimator.S_.cpu().numpy(),
@@ -260,9 +273,154 @@ def random_cv(
         print(f"Storing best estimator state to {state_file}")
         state.to_netcdf(state_file, engine="h5netcdf")
 
+    elif settings.model == "xgboost":
+        # Extract XGBoost-specific information
+        # Get the underlying booster
+        booster = best_estimator.get_booster()
+
+        # Feature importance with different importance types
+        importance_weight = booster.get_score(importance_type="weight")
+        importance_gain = booster.get_score(importance_type="gain")
+        importance_cover = booster.get_score(importance_type="cover")
+        importance_total_gain = booster.get_score(importance_type="total_gain")
+        importance_total_cover = booster.get_score(importance_type="total_cover")
+
+        # Create aligned arrays for all features (including zero-importance)
+        def align_importance(importance_dict, features):
+            """Align importance dict to feature list, filling missing with 0."""
+            return [importance_dict.get(f, 0.0) for f in features]
+
+        feature_importance_weight = xr.DataArray(
+            align_importance(importance_weight, features),
+            dims=["feature"],
+            coords={"feature": features},
+            name="feature_importance_weight",
+            attrs={"description": "Number of times a feature is used to split the data across all trees."},
+        )
+        feature_importance_gain = xr.DataArray(
+            align_importance(importance_gain, features),
+            dims=["feature"],
+            coords={"feature": features},
+            name="feature_importance_gain",
+            attrs={"description": "Average gain across all splits the feature is used in."},
+        )
+        feature_importance_cover = xr.DataArray(
+            align_importance(importance_cover, features),
+            dims=["feature"],
+            coords={"feature": features},
+            name="feature_importance_cover",
+            attrs={"description": "Average coverage across all splits the feature is used in."},
+        )
+        feature_importance_total_gain = xr.DataArray(
+            align_importance(importance_total_gain, features),
+            dims=["feature"],
+            coords={"feature": features},
+            name="feature_importance_total_gain",
+            attrs={"description": "Total gain across all splits the feature is used in."},
+        )
+        feature_importance_total_cover = xr.DataArray(
+            align_importance(importance_total_cover, features),
+            dims=["feature"],
+            coords={"feature": features},
+            name="feature_importance_total_cover",
+            attrs={"description": "Total coverage across all splits the feature is used in."},
+        )
+
+        # Store tree information
+        n_trees = booster.num_boosted_rounds()
+
+        state = xr.Dataset(
+            {
+                "feature_importance_weight": feature_importance_weight,
+                "feature_importance_gain": feature_importance_gain,
+                "feature_importance_cover": feature_importance_cover,
+                "feature_importance_total_gain": feature_importance_total_gain,
+                "feature_importance_total_cover": feature_importance_total_cover,
+            },
+            attrs={
+                "description": "Inner state of the best XGBClassifier from RandomizedSearchCV.",
+                "n_trees": n_trees,
+                "objective": str(best_estimator.objective),
+            },
+        )
+        state_file = results_dir / "best_estimator_state.nc"
+        print(f"Storing best estimator state to {state_file}")
+        state.to_netcdf(state_file, engine="h5netcdf")
+
+    elif settings.model == "rf":
+        # Extract Random Forest-specific information
+        # Note: cuML's RandomForestClassifier doesn't expose individual trees (estimators_)
+        # like sklearn does, so we can only extract feature importances and model parameters
+
+        # Feature importances (Gini importance)
+        feature_importances = best_estimator.feature_importances_
+
+        feature_importance = xr.DataArray(
+            feature_importances,
+            dims=["feature"],
+            coords={"feature": features},
+            name="feature_importance",
+            attrs={"description": "Gini importance (impurity-based feature importance)."},
+        )
+
+        # cuML RF doesn't expose individual trees, so we store model parameters instead
+        n_estimators = best_estimator.n_estimators
+        max_depth = best_estimator.max_depth
+
+        # OOB score if available
+        oob_score = None
+        if hasattr(best_estimator, "oob_score_") and best_estimator.oob_score:
+            oob_score = float(best_estimator.oob_score_)
+
+        # cuML RandomForest doesn't provide per-tree statistics like sklearn
+        # Store what we have: feature importances and model configuration
+        attrs = {
+            "description": "Inner state of the best RandomForestClassifier from RandomizedSearchCV (cuML).",
+            "n_estimators": int(n_estimators),
+            "note": "cuML RandomForest does not expose individual tree statistics like sklearn",
+        }
+
+        # Only add optional attributes if they have values
+        if max_depth is not None:
+            attrs["max_depth"] = int(max_depth)
+        if oob_score is not None:
+            attrs["oob_score"] = oob_score
+
+        state = xr.Dataset(
+            {
+                "feature_importance": feature_importance,
+            },
+            attrs=attrs,
+        )
+        state_file = results_dir / "best_estimator_state.nc"
+        print(f"Storing best estimator state to {state_file}")
+        state.to_netcdf(state_file, engine="h5netcdf")
+
+    elif settings.model == "knn":
+        # KNN doesn't have traditional feature importance
+        # Store information about the training data and neighbors
+        n_neighbors = best_estimator.n_neighbors
+
+        # We can't extract meaningful "state" from KNN in the same way
+        # but we can store metadata about the model
+        state = xr.Dataset(
+            attrs={
+                "description": "Metadata of the best KNeighborsClassifier from RandomizedSearchCV.",
+                "n_neighbors": n_neighbors,
+                "weights": str(best_estimator.weights),
+                "algorithm": str(best_estimator.algorithm),
+                "metric": str(best_estimator.metric),
+                "n_samples_fit": best_estimator.n_samples_fit_,
+            },
+        )
+        state_file = results_dir / "best_estimator_state.nc"
+        print(f"Storing best estimator metadata to {state_file}")
+        state.to_netcdf(state_file, engine="h5netcdf")
+
     # Predict probabilities for all cells
     print("Predicting probabilities for all cells...")
     preds = predict_proba(dataset_ensemble, clf=best_estimator, classes=training_data.y.labels)
+    print(f"Predicted probabilities DataFrame with {len(preds)} entries.")
     preds_file = results_dir / "predicted_probabilities.parquet"
     print(f"Storing predicted probabilities to {preds_file}")
     preds.to_parquet(preds_file)

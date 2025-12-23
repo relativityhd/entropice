@@ -1,11 +1,12 @@
 """Hyperparameter analysis plotting functions for RandomizedSearchCV results."""
 
 import altair as alt
+import matplotlib.colors as mcolors
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-from entropice.dashboard.plots.colors import get_cmap
+from entropice.dashboard.plots.colors import get_cmap, get_palette
 
 
 def render_performance_summary(results: pd.DataFrame, refit_metric: str):
@@ -135,8 +136,6 @@ def render_parameter_distributions(results: pd.DataFrame):
 
     # Get colormap from colors module
     cmap = get_cmap("parameter_distribution")
-    import matplotlib.colors as mcolors
-
     bar_color = mcolors.rgb2hex(cmap(0.5))
 
     # Create histograms for each parameter
@@ -159,37 +158,77 @@ def render_parameter_distributions(results: pd.DataFrame):
                 param_values = results[param_col].dropna()
 
                 if pd.api.types.is_numeric_dtype(param_values):
+                    # Check if we have enough unique values for a histogram
+                    n_unique = param_values.nunique()
+
+                    if n_unique == 1:
+                        # Only one unique value - show as text
+                        value = param_values.iloc[0]
+                        formatted = f"{value:.2e}" if value < 0.01 else f"{value:.4f}"
+                        st.metric(param_name, formatted)
+                        st.caption(f"All {len(param_values)} samples have the same value")
+                        continue
+
                     # Numeric parameter - use histogram
-                    df_plot = pd.DataFrame({param_name: param_values})
+                    df_plot = pd.DataFrame({param_name: param_values.to_numpy()})
 
-                    # Use log scale if the range spans multiple orders of magnitude
-                    value_range = param_values.max() / (param_values.min() + 1e-10)
-                    use_log = value_range > 100
+                    # Use log scale if the range spans multiple orders of magnitude OR values are very small
+                    max_val = param_values.max()
 
-                    if use_log:
-                        chart = (
-                            alt.Chart(df_plot)
-                            .mark_bar(color=bar_color)
-                            .encode(
-                                alt.X(
-                                    param_name,
-                                    bin=alt.Bin(maxbins=20),
-                                    scale=alt.Scale(type="log"),
-                                    title=param_name,
-                                ),
-                                alt.Y("count()", title="Count"),
-                                tooltip=[alt.Tooltip(param_name, format=".2e"), "count()"],
+                    # Determine number of bins based on unique values
+                    n_bins = min(20, max(5, n_unique))
+
+                    # For very small values or large ranges, use a simple bar chart instead of histogram
+                    if n_unique <= 10:
+                        # Few unique values - use bar chart
+                        value_counts = param_values.value_counts().reset_index()
+                        value_counts.columns = [param_name, "count"]
+                        value_counts = value_counts.sort_values(param_name)
+
+                        # Format x-axis values
+                        if max_val < 0.01:
+                            formatted_col = f"{param_name}_formatted"
+                            value_counts[formatted_col] = value_counts[param_name].apply(lambda x: f"{x:.2e}")
+                            chart = (
+                                alt.Chart(value_counts)
+                                .mark_bar(color=bar_color)
+                                .encode(
+                                    alt.X(f"{formatted_col}:N", title=param_name, sort=None),
+                                    alt.Y("count:Q", title="Count"),
+                                    tooltip=[
+                                        alt.Tooltip(param_name, format=".2e"),
+                                        alt.Tooltip("count", title="Count"),
+                                    ],
+                                )
+                                .properties(height=250, title=param_name)
                             )
-                            .properties(height=250, title=param_name)
-                        )
+                        else:
+                            chart = (
+                                alt.Chart(value_counts)
+                                .mark_bar(color=bar_color)
+                                .encode(
+                                    alt.X(f"{param_name}:Q", title=param_name),
+                                    alt.Y("count:Q", title="Count"),
+                                    tooltip=[
+                                        alt.Tooltip(param_name, format=".3f"),
+                                        alt.Tooltip("count", title="Count"),
+                                    ],
+                                )
+                                .properties(height=250, title=param_name)
+                            )
                     else:
+                        # Many unique values - use binned histogram
+                        # Avoid log scale for binning as it can cause issues
                         chart = (
                             alt.Chart(df_plot)
                             .mark_bar(color=bar_color)
                             .encode(
-                                alt.X(param_name, bin=alt.Bin(maxbins=20), title=param_name),
+                                alt.X(f"{param_name}:Q", bin=alt.Bin(maxbins=n_bins), title=param_name),
                                 alt.Y("count()", title="Count"),
-                                tooltip=[alt.Tooltip(param_name, format=".3f"), "count()"],
+                                tooltip=[
+                                    alt.Tooltip(f"{param_name}:Q", format=".2e" if max_val < 0.01 else ".3f", bin=True),
+                                    "count()",
+                                ],
                             )
                             .properties(height=250, title=param_name)
                         )
@@ -276,7 +315,7 @@ def render_score_vs_parameter(results: pd.DataFrame, metric: str):
                                 alt.Y(metric, title=metric.replace("_", " ").title()),
                                 alt.Color(
                                     metric,
-                                    scale=alt.Scale(scheme="viridis"),
+                                    scale=alt.Scale(range=get_palette(metric, n_colors=256)),
                                     legend=None,
                                 ),
                                 tooltip=[alt.Tooltip(param_name, format=".2e"), alt.Tooltip(metric, format=".4f")],
@@ -292,7 +331,7 @@ def render_score_vs_parameter(results: pd.DataFrame, metric: str):
                                 alt.Y(metric, title=metric.replace("_", " ").title()),
                                 alt.Color(
                                     metric,
-                                    scale=alt.Scale(scheme="viridis"),
+                                    scale=alt.Scale(range=get_palette(metric, n_colors=256)),
                                     legend=None,
                                 ),
                                 tooltip=[alt.Tooltip(param_name, format=".3f"), alt.Tooltip(metric, format=".4f")],
@@ -350,13 +389,8 @@ def render_parameter_correlation(results: pd.DataFrame, metric: str):
 
     corr_df = pd.DataFrame(correlations).sort_values("Correlation", ascending=False)
 
-    # Get colormap from colors module
-    cmap = get_cmap("correlation")
-    # Sample colors for red-blue diverging scheme
-    colors = [cmap(i / (cmap.N - 1)) for i in range(cmap.N)]
-    import matplotlib.colors as mcolors
-
-    hex_colors = [mcolors.rgb2hex(c) for c in colors]
+    # Get colormap from colors module (use diverging colormap for correlation)
+    hex_colors = get_palette("correlation", n_colors=256)
 
     # Create bar chart
     chart = (
@@ -367,7 +401,7 @@ def render_parameter_correlation(results: pd.DataFrame, metric: str):
             alt.Y("Parameter", sort="-x", title="Parameter"),
             alt.Color(
                 "Correlation",
-                scale=alt.Scale(scheme="redblue", domain=[-1, 1]),
+                scale=alt.Scale(range=hex_colors, domain=[-1, 1]),
                 legend=None,
             ),
             tooltip=["Parameter", alt.Tooltip("Correlation", format=".3f")],
@@ -402,7 +436,7 @@ def render_binned_parameter_space(results: pd.DataFrame, metric: str):
         st.info("Need at least 2 numeric parameters for binned parameter space analysis.")
         return
 
-    # Prepare binned data
+    # Prepare binned data and gather parameter info
     results_binned = results.copy()
     bin_info = {}
 
@@ -414,146 +448,160 @@ def render_binned_parameter_space(results: pd.DataFrame, metric: str):
             continue
 
         # Determine if we should use log bins
-        value_range = param_values.max() / (param_values.min() + 1e-10)
-        use_log = value_range > 100 or param_values.max() < 1.0
+        min_val = param_values.min()
+        max_val = param_values.max()
 
-        if use_log:
+        if min_val > 0:
+            value_range = max_val / min_val
+            use_log = value_range > 100 or max_val < 0.01
+        else:
+            use_log = False
+
+        if use_log and min_val > 0:
             # Logarithmic binning for parameters spanning many orders of magnitude
-            log_min = np.log10(param_values.min())
-            log_max = np.log10(param_values.max())
-            n_bins = min(10, int(log_max - log_min) + 1)
+            log_min = np.log10(min_val)
+            log_max = np.log10(max_val)
+            n_bins = min(10, max(3, int(log_max - log_min) + 1))
             bins = np.logspace(log_min, log_max, num=n_bins)
         else:
             # Linear binning
-            n_bins = min(10, int(np.sqrt(len(param_values))))
-            bins = np.linspace(param_values.min(), param_values.max(), num=n_bins)
+            n_bins = min(10, max(3, int(np.sqrt(len(param_values)))))
+            bins = np.linspace(min_val, max_val, num=n_bins)
 
         results_binned[f"{param_name}_binned"] = pd.cut(results[param_col], bins=bins)
-        bin_info[param_name] = {"use_log": use_log, "bins": bins}
+        bin_info[param_name] = {
+            "use_log": use_log,
+            "bins": bins,
+            "min": min_val,
+            "max": max_val,
+            "n_unique": param_values.nunique(),
+        }
 
     # Get colormap from colors module
-    cmap = get_cmap(metric)
+    hex_colors = get_palette(metric, n_colors=256)
 
-    # Create binned plots for pairs of parameters
-    # Show the most meaningful combinations
+    # Get parameter names sorted by scale type (log parameters first, then linear)
     param_names = [col.replace("param_", "") for col in numeric_params]
+    param_names_sorted = sorted(param_names, key=lambda p: (not bin_info[p]["use_log"], p))
 
-    # If we have 3+ parameters, create multiple plots
-    if len(param_names) >= 3:
-        st.caption(f"Parameter space exploration showing {metric.replace('_', ' ').title()} values")
+    st.caption(f"Parameter space exploration showing {metric.replace('_', ' ').title()} values")
 
-        # Plot first parameter vs others, binned by third
-        for i in range(1, min(3, len(param_names))):
-            x_param = param_names[0]
-            y_param = param_names[i]
+    # Create all pairwise combinations systematically
+    if len(param_names) == 2:
+        # Simple case: just one pair
+        x_param, y_param = param_names_sorted
+        _render_2d_param_plot(results_binned, x_param, y_param, score_col, bin_info, hex_colors, metric, height=500)
+    else:
+        # Multiple parameters: create structured plots
+        st.markdown(f"**Exploring {len(param_names)} parameters:** {', '.join(param_names_sorted)}")
 
-            # Find a third parameter for faceting
-            facet_param = None
-            for p in param_names:
-                if p != x_param and p != y_param:
-                    facet_param = p
-                    break
+        # Strategy: Show all combinations (including duplicates with swapped axes)
+        # Group by first parameter to create organized sections
 
-            if facet_param and f"{facet_param}_binned" in results_binned.columns:
-                # Create faceted plot
-                plot_data = results_binned[
-                    [f"param_{x_param}", f"param_{y_param}", f"{facet_param}_binned", score_col]
-                ].dropna()
+        for i, x_param in enumerate(param_names_sorted):
+            # Get all other parameters to pair with this one
+            other_params = [p for p in param_names_sorted if p != x_param]
 
-                # Convert binned column to string with sorted categories
-                plot_data = plot_data.sort_values(f"{facet_param}_binned")
-                plot_data[f"{facet_param}_binned"] = plot_data[f"{facet_param}_binned"].astype(str)
-                bin_order = plot_data[f"{facet_param}_binned"].unique().tolist()
+            if not other_params:
+                continue
 
-                x_scale = alt.Scale(type="log") if bin_info[x_param]["use_log"] else alt.Scale()
-                y_scale = alt.Scale(type="log") if bin_info[y_param]["use_log"] else alt.Scale()
+            # Create expander for each primary parameter
+            with st.expander(f"📊 {x_param} vs other parameters", expanded=(i == 0)):
+                # Create plots in rows of 2
+                n_others = len(other_params)
+                for row_idx in range(0, n_others, 2):
+                    cols = st.columns(2)
 
-                # Get colormap colors
-                cmap_colors = get_cmap(metric)
-                import matplotlib.colors as mcolors
+                    for col_idx in range(2):
+                        other_idx = row_idx + col_idx
+                        if other_idx >= n_others:
+                            break
 
-                # Sample colors from colormap
-                hex_colors = [mcolors.rgb2hex(cmap_colors(i / (cmap_colors.N - 1))) for i in range(cmap_colors.N)]
+                        y_param = other_params[other_idx]
 
-                chart = (
-                    alt.Chart(plot_data)
-                    .mark_circle(size=60, opacity=0.7)
-                    .encode(
-                        x=alt.X(f"param_{x_param}:Q", title=x_param, scale=x_scale),
-                        y=alt.Y(f"param_{y_param}:Q", title=y_param, scale=y_scale),
-                        color=alt.Color(
-                            f"{score_col}:Q", scale=alt.Scale(scheme="viridis"), title=metric.replace("_", " ").title()
-                        ),
-                        tooltip=[
-                            alt.Tooltip(f"param_{x_param}:Q", format=".2e" if bin_info[x_param]["use_log"] else ".3f"),
-                            alt.Tooltip(f"param_{y_param}:Q", format=".2e" if bin_info[y_param]["use_log"] else ".3f"),
-                            alt.Tooltip(f"{score_col}:Q", format=".4f"),
-                            f"{facet_param}_binned:N",
-                        ],
-                    )
-                    .properties(width=200, height=200, title=f"{x_param} vs {y_param} (faceted by {facet_param})")
-                    .facet(
-                        facet=alt.Facet(f"{facet_param}_binned:N", title=facet_param, sort=bin_order),
-                        columns=4,
-                    )
-                )
-                st.altair_chart(chart, use_container_width=True)
+                        with cols[col_idx]:
+                            _render_2d_param_plot(
+                                results_binned, x_param, y_param, score_col, bin_info, hex_colors, metric, height=350
+                            )
 
-            # Also create a simple 2D plot without faceting
-            plot_data = results_binned[[f"param_{x_param}", f"param_{y_param}", score_col]].dropna()
 
-            x_scale = alt.Scale(type="log") if bin_info[x_param]["use_log"] else alt.Scale()
-            y_scale = alt.Scale(type="log") if bin_info[y_param]["use_log"] else alt.Scale()
+def _render_2d_param_plot(
+    results_binned: pd.DataFrame,
+    x_param: str,
+    y_param: str,
+    score_col: str,
+    bin_info: dict,
+    hex_colors: list,
+    metric: str,
+    height: int = 400,
+):
+    """Render a 2D parameter space plot.
 
-            chart = (
-                alt.Chart(plot_data)
-                .mark_circle(size=80, opacity=0.6)
-                .encode(
-                    x=alt.X(f"param_{x_param}:Q", title=x_param, scale=x_scale),
-                    y=alt.Y(f"param_{y_param}:Q", title=y_param, scale=y_scale),
-                    color=alt.Color(
-                        f"{score_col}:Q", scale=alt.Scale(scheme="viridis"), title=metric.replace("_", " ").title()
-                    ),
-                    tooltip=[
-                        alt.Tooltip(f"param_{x_param}:Q", format=".2e" if bin_info[x_param]["use_log"] else ".3f"),
-                        alt.Tooltip(f"param_{y_param}:Q", format=".2e" if bin_info[y_param]["use_log"] else ".3f"),
-                        alt.Tooltip(f"{score_col}:Q", format=".4f"),
-                    ],
-                )
-                .properties(height=400, title=f"{x_param} vs {y_param}")
-            )
-            st.altair_chart(chart, use_container_width=True)
+    Args:
+        results_binned: DataFrame with binned results.
+        x_param: Name of x-axis parameter.
+        y_param: Name of y-axis parameter.
+        score_col: Column name for the score.
+        bin_info: Dictionary with binning information for each parameter.
+        hex_colors: List of hex colors for the colormap.
+        metric: Name of the metric being visualized.
+        height: Height of the plot in pixels.
 
-    elif len(param_names) == 2:
-        # Simple 2-parameter plot
-        st.caption(f"Parameter space exploration showing {metric.replace('_', ' ').title()} values")
+    """
+    plot_data = results_binned[[f"param_{x_param}", f"param_{y_param}", score_col]].dropna()
 
-        x_param = param_names[0]
-        y_param = param_names[1]
+    if len(plot_data) == 0:
+        st.warning(f"No data available for {x_param} vs {y_param}")
+        return
 
-        plot_data = results_binned[[f"param_{x_param}", f"param_{y_param}", score_col]].dropna()
+    x_scale = alt.Scale(type="log") if bin_info[x_param]["use_log"] else alt.Scale()
+    y_scale = alt.Scale(type="log") if bin_info[y_param]["use_log"] else alt.Scale()
 
-        x_scale = alt.Scale(type="log") if bin_info[x_param]["use_log"] else alt.Scale()
-        y_scale = alt.Scale(type="log") if bin_info[y_param]["use_log"] else alt.Scale()
+    # Determine marker size based on number of points
+    n_points = len(plot_data)
+    marker_size = 100 if n_points < 50 else 60 if n_points < 200 else 40
 
-        chart = (
-            alt.Chart(plot_data)
-            .mark_circle(size=100, opacity=0.6)
-            .encode(
-                x=alt.X(f"param_{x_param}:Q", title=x_param, scale=x_scale),
-                y=alt.Y(f"param_{y_param}:Q", title=y_param, scale=y_scale),
-                color=alt.Color(
-                    f"{score_col}:Q", scale=alt.Scale(scheme="viridis"), title=metric.replace("_", " ").title()
+    chart = (
+        alt.Chart(plot_data)
+        .mark_circle(size=marker_size, opacity=0.7)
+        .encode(
+            x=alt.X(
+                f"param_{x_param}:Q",
+                title=f"{x_param} {'(log scale)' if bin_info[x_param]['use_log'] else ''}",
+                scale=x_scale,
+            ),
+            y=alt.Y(
+                f"param_{y_param}:Q",
+                title=f"{y_param} {'(log scale)' if bin_info[y_param]['use_log'] else ''}",
+                scale=y_scale,
+            ),
+            color=alt.Color(
+                f"{score_col}:Q",
+                scale=alt.Scale(range=hex_colors),
+                title=metric.replace("_", " ").title(),
+            ),
+            tooltip=[
+                alt.Tooltip(
+                    f"param_{x_param}:Q",
+                    title=x_param,
+                    format=".2e" if bin_info[x_param]["use_log"] else ".3f",
                 ),
-                tooltip=[
-                    alt.Tooltip(f"param_{x_param}:Q", format=".2e" if bin_info[x_param]["use_log"] else ".3f"),
-                    alt.Tooltip(f"param_{y_param}:Q", format=".2e" if bin_info[y_param]["use_log"] else ".3f"),
-                    alt.Tooltip(f"{score_col}:Q", format=".4f"),
-                ],
-            )
-            .properties(height=500, title=f"{x_param} vs {y_param}")
+                alt.Tooltip(
+                    f"param_{y_param}:Q",
+                    title=y_param,
+                    format=".2e" if bin_info[y_param]["use_log"] else ".3f",
+                ),
+                alt.Tooltip(f"{score_col}:Q", title=metric, format=".4f"),
+            ],
         )
-        st.altair_chart(chart, use_container_width=True)
+        .properties(
+            height=height,
+            title=f"{x_param} vs {y_param}",
+        )
+        .interactive()
+    )
+
+    st.altair_chart(chart, use_container_width=True)
 
 
 def render_score_evolution(results: pd.DataFrame, metric: str):
@@ -580,6 +628,10 @@ def render_score_evolution(results: pd.DataFrame, metric: str):
     # Reshape for Altair
     df_long = df_plot.melt(id_vars=["Iteration"], value_vars=["Score", "Best So Far"], var_name="Type")
 
+    # Get colormap for score evolution
+    evolution_cmap = get_cmap("score_evolution")
+    evolution_colors = [mcolors.rgb2hex(evolution_cmap(0.3)), mcolors.rgb2hex(evolution_cmap(0.7))]
+
     # Create line chart
     chart = (
         alt.Chart(df_long)
@@ -587,7 +639,7 @@ def render_score_evolution(results: pd.DataFrame, metric: str):
         .encode(
             alt.X("Iteration", title="Iteration"),
             alt.Y("value", title=metric.replace("_", " ").title()),
-            alt.Color("Type", legend=alt.Legend(title=""), scale=alt.Scale(scheme="category10")),
+            alt.Color("Type", legend=alt.Legend(title=""), scale=alt.Scale(range=evolution_colors)),
             strokeDash=alt.StrokeDash(
                 "Type",
                 legend=None,
@@ -614,6 +666,7 @@ def render_score_evolution(results: pd.DataFrame, metric: str):
         st.metric("Best at Iteration", best_iter)
 
 
+@st.fragment
 def render_multi_metric_comparison(results: pd.DataFrame):
     """Render comparison of multiple metrics.
 
@@ -628,8 +681,16 @@ def render_multi_metric_comparison(results: pd.DataFrame):
         st.warning("Need at least 2 metrics for comparison.")
         return
 
-    # Let user select two metrics to compare
-    col1, col2 = st.columns(2)
+    # Get parameter columns for color options
+    param_cols = [col for col in results.columns if col.startswith("param_") and col != "params"]
+    param_names = [col.replace("param_", "") for col in param_cols]
+
+    if not param_names:
+        st.warning("No parameters found for coloring.")
+        return
+
+    # Let user select two metrics and color parameter
+    col1, col2, col3 = st.columns(3)
     with col1:
         metric1 = st.selectbox(
             "Select First Metric",
@@ -646,21 +707,57 @@ def render_multi_metric_comparison(results: pd.DataFrame):
             key="metric2_select",
         )
 
+    with col3:
+        color_by = st.selectbox(
+            "Color By",
+            options=param_names,
+            index=0,
+            key="color_select",
+        )
+
     if metric1 == metric2:
         st.warning("Please select different metrics.")
         return
 
-    # Create scatter plot
+    # Create scatter plot data
     df_plot = pd.DataFrame(
         {
             metric1: results[f"mean_test_{metric1}"],
             metric2: results[f"mean_test_{metric2}"],
-            "Iteration": range(len(results)),
         }
     )
 
-    # Get colormap from colors module
-    cmap = get_cmap("iteration")
+    # Add color parameter to dataframe
+    param_col = f"param_{color_by}"
+    df_plot[color_by] = results[param_col]
+    color_col = color_by
+
+    # Check if parameter is numeric and should use log scale
+    param_values = results[param_col].dropna()
+    if pd.api.types.is_numeric_dtype(param_values):
+        value_range = param_values.max() / (param_values.min() + 1e-10)
+        use_log = value_range > 100
+
+        if use_log:
+            color_scale = alt.Scale(type="log", range=get_palette(color_by, n_colors=256))
+            color_format = ".2e"
+        else:
+            color_scale = alt.Scale(range=get_palette(color_by, n_colors=256))
+            color_format = ".3f"
+    else:
+        # Categorical parameter
+        color_scale = alt.Scale(scheme="category20")
+        color_format = None
+
+    # Build tooltip list
+    tooltip_list = [
+        alt.Tooltip(metric1, format=".4f"),
+        alt.Tooltip(metric2, format=".4f"),
+    ]
+    if color_format:
+        tooltip_list.append(alt.Tooltip(color_col, format=color_format))
+    else:
+        tooltip_list.append(color_col)
 
     chart = (
         alt.Chart(df_plot)
@@ -668,12 +765,8 @@ def render_multi_metric_comparison(results: pd.DataFrame):
         .encode(
             alt.X(metric1, title=metric1.replace("_", " ").title()),
             alt.Y(metric2, title=metric2.replace("_", " ").title()),
-            alt.Color("Iteration", scale=alt.Scale(scheme="viridis")),
-            tooltip=[
-                alt.Tooltip(metric1, format=".4f"),
-                alt.Tooltip(metric2, format=".4f"),
-                "Iteration",
-            ],
+            alt.Color(color_col, scale=color_scale, title=color_col.replace("_", " ").title()),
+            tooltip=tooltip_list,
         )
         .properties(height=500)
     )

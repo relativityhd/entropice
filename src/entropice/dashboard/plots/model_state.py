@@ -447,3 +447,212 @@ def plot_common_features(common_array: xr.DataArray) -> alt.Chart:
     )
 
     return chart
+
+
+# XGBoost-specific visualizations
+def plot_xgboost_feature_importance(
+    model_state: xr.Dataset, importance_type: str = "gain", top_n: int = 20
+) -> alt.Chart:
+    """Plot XGBoost feature importance for a specific importance type.
+
+    Args:
+        model_state: The xarray Dataset containing the XGBoost model state.
+        importance_type: Type of importance ('weight', 'gain', 'cover', 'total_gain', 'total_cover').
+        top_n: Number of top features to display.
+
+    Returns:
+        Altair chart showing the top features by importance.
+
+    """
+    # Get the importance array
+    importance_key = f"feature_importance_{importance_type}"
+    if importance_key not in model_state:
+        raise ValueError(f"Importance type '{importance_type}' not found in model state")
+
+    importance = model_state[importance_key].to_pandas()
+
+    # Sort and take top N
+    top_features = importance.nlargest(top_n).sort_values(ascending=True)
+
+    # Create DataFrame for plotting
+    plot_data = pd.DataFrame({"feature": top_features.index, "importance": top_features.to_numpy()})
+
+    # Create bar chart
+    chart = (
+        alt.Chart(plot_data)
+        .mark_bar()
+        .encode(
+            y=alt.Y("feature:N", title="Feature", sort="-x", axis=alt.Axis(labelLimit=300)),
+            x=alt.X("importance:Q", title=f"{importance_type.replace('_', ' ').title()} Importance"),
+            color=alt.value("steelblue"),
+            tooltip=[
+                alt.Tooltip("feature:N", title="Feature"),
+                alt.Tooltip("importance:Q", format=".4f", title="Importance"),
+            ],
+        )
+        .properties(
+            width=600,
+            height=400,
+            title=f"Top {top_n} Features by {importance_type.replace('_', ' ').title()} Importance (XGBoost)",
+        )
+    )
+
+    return chart
+
+
+def plot_xgboost_importance_comparison(model_state: xr.Dataset, top_n: int = 15) -> alt.Chart:
+    """Compare different importance types for XGBoost side-by-side.
+
+    Args:
+        model_state: The xarray Dataset containing the XGBoost model state.
+        top_n: Number of top features to display.
+
+    Returns:
+        Altair chart comparing importance types.
+
+    """
+    # Collect all importance types
+    importance_types = ["weight", "gain", "cover"]
+    all_data = []
+
+    for imp_type in importance_types:
+        importance_key = f"feature_importance_{imp_type}"
+        if importance_key in model_state:
+            importance = model_state[importance_key].to_pandas()
+            # Get top features by this importance type
+            top_features = importance.nlargest(top_n)
+            for feature, value in top_features.items():
+                all_data.append(
+                    {
+                        "feature": feature,
+                        "importance": value,
+                        "type": imp_type.replace("_", " ").title(),
+                    }
+                )
+
+    df = pd.DataFrame(all_data)
+
+    # Create faceted bar chart
+    chart = (
+        alt.Chart(df)
+        .mark_bar()
+        .encode(
+            y=alt.Y("feature:N", title="Feature", sort="-x", axis=alt.Axis(labelLimit=200)),
+            x=alt.X("importance:Q", title="Importance Value"),
+            color=alt.Color("type:N", title="Importance Type", scale=alt.Scale(scheme="category10")),
+            tooltip=[
+                alt.Tooltip("feature:N", title="Feature"),
+                alt.Tooltip("type:N", title="Type"),
+                alt.Tooltip("importance:Q", format=".4f", title="Importance"),
+            ],
+        )
+        .properties(width=250, height=300)
+        .facet(facet=alt.Facet("type:N", title="Importance Type"), columns=3)
+    )
+
+    return chart
+
+
+# Random Forest-specific visualizations
+def plot_rf_feature_importance(model_state: xr.Dataset, top_n: int = 20) -> alt.Chart:
+    """Plot Random Forest feature importance (Gini importance).
+
+    Args:
+        model_state: The xarray Dataset containing the Random Forest model state.
+        top_n: Number of top features to display.
+
+    Returns:
+        Altair chart showing the top features by importance.
+
+    """
+    importance = model_state["feature_importance"].to_pandas()
+
+    # Sort and take top N
+    top_features = importance.nlargest(top_n).sort_values(ascending=True)
+
+    # Create DataFrame for plotting
+    plot_data = pd.DataFrame({"feature": top_features.index, "importance": top_features.to_numpy()})
+
+    # Create bar chart
+    chart = (
+        alt.Chart(plot_data)
+        .mark_bar()
+        .encode(
+            y=alt.Y("feature:N", title="Feature", sort="-x", axis=alt.Axis(labelLimit=300)),
+            x=alt.X("importance:Q", title="Gini Importance"),
+            color=alt.value("forestgreen"),
+            tooltip=[
+                alt.Tooltip("feature:N", title="Feature"),
+                alt.Tooltip("importance:Q", format=".4f", title="Importance"),
+            ],
+        )
+        .properties(
+            width=600,
+            height=400,
+            title=f"Top {top_n} Features by Gini Importance (Random Forest)",
+        )
+    )
+
+    return chart
+
+
+def plot_rf_tree_statistics(model_state: xr.Dataset) -> tuple[alt.Chart, alt.Chart, alt.Chart]:
+    """Plot Random Forest tree statistics.
+
+    Args:
+        model_state: The xarray Dataset containing the Random Forest model state.
+
+    Returns:
+        Tuple of three Altair charts (depth histogram, leaves histogram, nodes histogram).
+
+    """
+    # Extract tree statistics
+    depths = model_state["tree_depths"].to_pandas()
+    n_leaves = model_state["tree_n_leaves"].to_pandas()
+    n_nodes = model_state["tree_n_nodes"].to_pandas()
+
+    # Create DataFrames
+    df_depths = pd.DataFrame({"value": depths.to_numpy()})
+    df_leaves = pd.DataFrame({"value": n_leaves.to_numpy()})
+    df_nodes = pd.DataFrame({"value": n_nodes.to_numpy()})
+
+    # Histogram for tree depths
+    chart_depths = (
+        alt.Chart(df_depths)
+        .mark_bar()
+        .encode(
+            x=alt.X("value:Q", bin=alt.Bin(maxbins=20), title="Tree Depth"),
+            y=alt.Y("count()", title="Number of Trees"),
+            color=alt.value("steelblue"),
+            tooltip=[alt.Tooltip("count()", title="Count"), alt.Tooltip("value:Q", bin=True, title="Depth Range")],
+        )
+        .properties(width=300, height=200, title="Distribution of Tree Depths")
+    )
+
+    # Histogram for number of leaves
+    chart_leaves = (
+        alt.Chart(df_leaves)
+        .mark_bar()
+        .encode(
+            x=alt.X("value:Q", bin=alt.Bin(maxbins=20), title="Number of Leaves"),
+            y=alt.Y("count()", title="Number of Trees"),
+            color=alt.value("forestgreen"),
+            tooltip=[alt.Tooltip("count()", title="Count"), alt.Tooltip("value:Q", bin=True, title="Leaves Range")],
+        )
+        .properties(width=300, height=200, title="Distribution of Leaf Counts")
+    )
+
+    # Histogram for number of nodes
+    chart_nodes = (
+        alt.Chart(df_nodes)
+        .mark_bar()
+        .encode(
+            x=alt.X("value:Q", bin=alt.Bin(maxbins=20), title="Number of Nodes"),
+            y=alt.Y("count()", title="Number of Trees"),
+            color=alt.value("darkorange"),
+            tooltip=[alt.Tooltip("count()", title="Count"), alt.Tooltip("value:Q", bin=True, title="Nodes Range")],
+        )
+        .properties(width=300, height=200, title="Distribution of Node Counts")
+    )
+
+    return chart_depths, chart_leaves, chart_nodes

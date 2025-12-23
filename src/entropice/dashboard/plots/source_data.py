@@ -762,6 +762,117 @@ def render_arcticdem_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str):
 
 
 @st.fragment
+def render_areas_map(grid_gdf: gpd.GeoDataFrame, grid: str):
+    """Render interactive pydeck map for grid cell areas.
+
+    Args:
+        grid_gdf: GeoDataFrame with cell_id, geometry, cell_area, land_area, water_area, land_ratio.
+        grid: Grid type ('hex' or 'healpix').
+
+    """
+    st.subheader("🗺️ Grid Cell Areas Distribution")
+
+    # Controls
+    col1, col2 = st.columns([3, 1])
+
+    with col1:
+        area_metric = st.selectbox(
+            "Area Metric",
+            options=["cell_area", "land_area", "water_area", "land_ratio"],
+            format_func=lambda x: x.replace("_", " ").title(),
+            key="areas_metric",
+        )
+
+    with col2:
+        opacity = st.slider("Opacity", min_value=0.1, max_value=1.0, value=0.7, step=0.1, key="areas_map_opacity")
+
+    # Create GeoDataFrame
+    gdf = grid_gdf.copy()
+
+    # Convert to WGS84 first
+    gdf_wgs84 = gdf.to_crs("EPSG:4326")
+
+    # Fix geometries after CRS conversion
+    if grid == "hex":
+        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+
+    # Get values for the selected metric
+    values = gdf_wgs84[area_metric].to_numpy()
+
+    # Normalize values for color mapping
+    vmin, vmax = np.nanpercentile(values, [2, 98])  # Use percentiles to avoid outliers
+    normalized = np.clip((values - vmin) / (vmax - vmin), 0, 1)
+
+    # Apply colormap based on metric type
+    if area_metric == "land_ratio":
+        cmap = get_cmap("terrain")  # Different colormap for ratio
+    else:
+        cmap = get_cmap("terrain")
+
+    colors = [cmap(val) for val in normalized]
+    gdf_wgs84["fill_color"] = [[int(c[0] * 255), int(c[1] * 255), int(c[2] * 255)] for c in colors]
+
+    # Set elevation based on normalized values for 3D visualization
+    gdf_wgs84["elevation"] = normalized
+
+    # Create GeoJSON
+    geojson_data = []
+    for _, row in gdf_wgs84.iterrows():
+        feature = {
+            "type": "Feature",
+            "geometry": row["geometry"].__geo_interface__,
+            "properties": {
+                "cell_area": f"{float(row['cell_area']):.2f}",
+                "land_area": f"{float(row['land_area']):.2f}",
+                "water_area": f"{float(row['water_area']):.2f}",
+                "land_ratio": f"{float(row['land_ratio']):.2%}",
+                "fill_color": row["fill_color"],
+                "elevation": float(row["elevation"]),
+            },
+        }
+        geojson_data.append(feature)
+
+    # Create pydeck layer with 3D elevation
+    layer = pdk.Layer(
+        "GeoJsonLayer",
+        geojson_data,
+        opacity=opacity,
+        stroked=True,
+        filled=True,
+        extruded=True,
+        get_fill_color="properties.fill_color",
+        get_line_color=[80, 80, 80],
+        get_elevation="properties.elevation",
+        elevation_scale=500000,
+        line_width_min_pixels=0.5,
+        pickable=True,
+    )
+
+    view_state = pdk.ViewState(latitude=70, longitude=0, zoom=2, pitch=45, bearing=0)
+
+    deck = pdk.Deck(
+        layers=[layer],
+        initial_view_state=view_state,
+        tooltip={
+            "html": "<b>Cell Area:</b> {cell_area} km²<br/>"
+            "<b>Land Area:</b> {land_area} km²<br/>"
+            "<b>Water Area:</b> {water_area} km²<br/>"
+            "<b>Land Ratio:</b> {land_ratio}",
+            "style": {"backgroundColor": "steelblue", "color": "white"},
+        },
+        map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+    )
+
+    st.pydeck_chart(deck)
+
+    # Show statistics
+    st.caption(f"Min: {vmin:.2f} | Max: {vmax:.2f} | Mean: {np.nanmean(values):.2f} | Std: {np.nanstd(values):.2f}")
+
+    # Show additional info
+    st.info("💡 3D elevation represents normalized values. Rotate the map by holding Ctrl/Cmd and dragging.")
+
+
+@st.fragment
 def render_era5_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str, temporal_type: str):
     """Render interactive pydeck map for ERA5 climate data.
 

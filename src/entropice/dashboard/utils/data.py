@@ -29,10 +29,9 @@ class TrainingResult:
     def from_path(cls, result_path: Path) -> "TrainingResult":
         """Load a TrainingResult from a given result directory path."""
         result_file = result_path / "search_results.parquet"
-        state_file = result_path / "best_estimator_state.nc"
         preds_file = result_path / "predicted_probabilities.parquet"
         settings_file = result_path / "search_settings.toml"
-        if not all([result_file.exists(), state_file.exists(), preds_file.exists(), settings_file.exists()]):
+        if not all([result_file.exists(), preds_file.exists(), settings_file.exists()]):
             raise FileNotFoundError(f"Missing required files in {result_path}")
 
         created_at = result_path.stat().st_ctime
@@ -96,9 +95,9 @@ def load_all_training_data(e: DatasetEnsemble) -> dict[str, CategoricalTrainingD
 
     """
     return {
-        "binary": e.create_cat_training_dataset("binary"),
-        "count": e.create_cat_training_dataset("count"),
-        "density": e.create_cat_training_dataset("density"),
+        "binary": e.create_cat_training_dataset("binary", device="cpu"),
+        "count": e.create_cat_training_dataset("count", device="cpu"),
+        "density": e.create_cat_training_dataset("density", device="cpu"),
     }
 
 

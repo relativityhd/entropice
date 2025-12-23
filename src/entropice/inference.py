@@ -1,6 +1,7 @@
 # ruff: noqa: N806
 """Inference runs on trained models."""
 
+import cupy as cp
 import geopandas as gpd
 import pandas as pd
 import torch
@@ -32,35 +33,32 @@ def predict_proba(
         list: A list of predicted probabilities for each cell.
 
     """
-    data = e.create()
-    print(f"Predicting probabilities for {len(data)} cells...")
-
     # Predict in batches to avoid memory issues
-    batch_size = 10_000
+    batch_size = 10000
     preds = []
 
-    cols_to_drop = ["geometry"]
-    if e.target == "darts_mllabels":
-        cols_to_drop += [col for col in data.columns if col.startswith("dartsml_")]
-    else:
-        cols_to_drop += [col for col in data.columns if col.startswith("darts_")]
-    for i in range(0, len(data), batch_size):
-        batch = data.iloc[i : i + batch_size]
+    for batch in e.create_batches(batch_size=batch_size):
+        cols_to_drop = ["geometry"]
+        if e.target == "darts_mllabels":
+            cols_to_drop += [col for col in batch.columns if col.startswith("dartsml_")]
+        else:
+            cols_to_drop += [col for col in batch.columns if col.startswith("darts_")]
         X_batch = batch.drop(columns=cols_to_drop).dropna()
         cell_ids = X_batch.index.to_numpy()
         cell_geoms = batch.loc[X_batch.index, "geometry"].to_numpy()
         X_batch = X_batch.to_numpy(dtype="float64")
         X_batch = torch.asarray(X_batch, device=0)
-        batch_preds = clf.predict(X_batch).cpu().numpy()
+        batch_preds = clf.predict(X_batch)
+        if isinstance(batch_preds, cp.ndarray):
+            batch_preds = batch_preds.get()
+        elif torch.is_tensor(batch_preds):
+            batch_preds = batch_preds.cpu().numpy()
         batch_preds = gpd.GeoDataFrame(
             {
                 "cell_id": cell_ids,
                 "predicted_class": [classes[i] for i in batch_preds],
                 "geometry": cell_geoms,
             },
-            crs="epsg:3413",
-        )
+        ).set_crs(epsg=3413, inplace=False)
         preds.append(batch_preds)
-    preds = gpd.GeoDataFrame(pd.concat(preds))
-
-    return preds
+    return gpd.GeoDataFrame(pd.concat(preds, ignore_index=True))
