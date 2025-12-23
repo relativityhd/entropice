@@ -487,11 +487,14 @@ class DatasetEnsemble:
             X_test = cp.asarray(X_test)
             y_train = cp.asarray(y_train)
             y_test = cp.asarray(y_test)
+            print(f"Using CUDA device: {cp.cuda.runtime.getDeviceProperties(0)['name'].decode()}")
         elif device == "torch":
-            X_train = torch.from_numpy(X_train)
-            X_test = torch.from_numpy(X_test)
-            y_train = torch.from_numpy(y_train)
-            y_test = torch.from_numpy(y_test)
+            torch_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            X_train = torch.from_numpy(X_train).to(device=torch_device)
+            X_test = torch.from_numpy(X_test).to(device=torch_device)
+            y_train = torch.from_numpy(y_train).to(device=torch_device)
+            y_test = torch.from_numpy(y_test).to(device=torch_device)
+            print(f"Using torch device: {torch.cuda.get_device_name(X_train.device) if X_train.is_cuda else 'cpu'}")
         else:
             assert device == "cpu", "Invalid device specified."
 

@@ -15,6 +15,7 @@ from entropy import ESPAClassifier
 from rich import pretty, traceback
 from scipy.stats import loguniform, randint
 from scipy.stats._distn_infrastructure import rv_continuous_frozen, rv_discrete_frozen
+from sklearn import set_config
 from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
 from xgboost.sklearn import XGBClassifier
@@ -28,7 +29,7 @@ pretty.install()
 
 # Disabled array_api_dispatch to avoid namespace conflicts between NumPy and CuPy
 # when using XGBoost with device="cuda"
-# set_config(array_api_dispatch=True)
+set_config(array_api_dispatch=True)
 
 cli = cyclopts.App("entropice-training", config=cyclopts.config.Toml("training-config.toml"))  # ty:ignore[invalid-argument-type]
 
@@ -78,10 +79,8 @@ def _create_clf(
     elif settings.model == "xgboost":
         param_grid = {
             "learning_rate": loguniform(1e-4, 1e-1),
-            "max_depth": randint(3, 15),
-            "n_estimators": randint(100, 1000),
-            "subsample": loguniform(0.5, 1.0),
-            "colsample_bytree": loguniform(0.5, 1.0),
+            "max_depth": randint(5, 50),
+            "n_estimators": randint(50, 1000),
         }
         clf = XGBClassifier(
             objective="multi:softprob" if settings.task != "binary" else "binary:logistic",
@@ -94,9 +93,9 @@ def _create_clf(
     elif settings.model == "rf":
         param_grid = {
             "max_depth": randint(5, 50),
-            "n_estimators": randint(50, 500),
+            "n_estimators": randint(50, 1000),
         }
-        clf = RandomForestClassifier(random_state=42)
+        clf = RandomForestClassifier(random_state=42, split_criterion="entropy")
         fit_params = {}
     elif settings.model == "knn":
         param_grid = {

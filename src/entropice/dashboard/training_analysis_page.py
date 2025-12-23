@@ -4,6 +4,7 @@ import streamlit as st
 
 from entropice.dashboard.plots.hyperparameter_analysis import (
     render_binned_parameter_space,
+    render_espa_binned_parameter_space,
     render_multi_metric_comparison,
     render_parameter_correlation,
     render_parameter_distributions,
@@ -168,11 +169,24 @@ def render_training_analysis_page():
 
     # Parameter distributions
     st.subheader("📈 Parameter Distributions")
-    render_parameter_distributions(results)
+    render_parameter_distributions(results, settings)
 
     # Binned parameter space plots
     st.subheader("🎨 Binned Parameter Space")
-    render_binned_parameter_space(results, selected_metric)
+
+    # Check if this is an ESPA model and show ESPA-specific plots
+    model_type = settings.get("model", "espa")
+    if model_type == "espa":
+        # Show ESPA-specific binned plots (eps_cl vs eps_e binned by K)
+        render_espa_binned_parameter_space(results, selected_metric)
+
+        # Optionally show the generic binned plots in an expander
+        with st.expander("📊 All Parameter Combinations", expanded=False):
+            st.caption("Generic parameter space exploration (all pairwise combinations)")
+            render_binned_parameter_space(results, selected_metric)
+    else:
+        # For non-ESPA models, show the generic binned plots
+        render_binned_parameter_space(results, selected_metric)
 
     st.divider()
 
