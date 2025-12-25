@@ -278,6 +278,7 @@ def random_cv(
         booster = best_estimator.get_booster()
 
         # Feature importance with different importance types
+        # Note: get_score() returns dict with keys like 'f0', 'f1', etc. (feature indices)
         importance_weight = booster.get_score(importance_type="weight")
         importance_gain = booster.get_score(importance_type="gain")
         importance_cover = booster.get_score(importance_type="cover")
@@ -286,8 +287,11 @@ def random_cv(
 
         # Create aligned arrays for all features (including zero-importance)
         def align_importance(importance_dict, features):
-            """Align importance dict to feature list, filling missing with 0."""
-            return [importance_dict.get(f, 0.0) for f in features]
+            """Align importance dict to feature list, filling missing with 0.
+
+            XGBoost returns feature indices (f0, f1, ...) as keys, so we need to map them.
+            """
+            return [importance_dict.get(f"f{i}", 0.0) for i in range(len(features))]
 
         feature_importance_weight = xr.DataArray(
             align_importance(importance_weight, features),

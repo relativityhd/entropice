@@ -5,6 +5,8 @@ import xarray as xr
 
 from entropice.dashboard.plots.colors import generate_unified_colormap
 from entropice.dashboard.plots.model_state import (
+    plot_arcticdem_heatmap,
+    plot_arcticdem_summary,
     plot_box_assignment_bars,
     plot_box_assignments,
     plot_common_features,
@@ -12,12 +14,15 @@ from entropice.dashboard.plots.model_state import (
     plot_embedding_heatmap,
     plot_era5_heatmap,
     plot_era5_summary,
+    plot_era5_time_heatmap,
     plot_top_features,
 )
 from entropice.dashboard.utils.data import (
+    extract_arcticdem_features,
     extract_common_features,
     extract_embedding_features,
     extract_era5_features,
+    get_members_from_settings,
     load_all_training_results,
 )
 from entropice.dashboard.utils.training import load_model_state
@@ -35,14 +40,20 @@ def render_model_state_page():
         st.error("No training results found. Please run a training search first.")
         return
 
-    # Result selection
-    result_options = {tr.name: tr for tr in training_results}
-    selected_name = st.selectbox(
-        "Select Training Result",
-        options=list(result_options.keys()),
-        help="Choose a training result to visualize model state",
-    )
-    selected_result = result_options[selected_name]
+    # Sidebar: Training run selection
+    with st.sidebar:
+        st.header("Select Training Run")
+
+        # Result selection with model-first naming
+        result_options = {tr.get_display_name("model_first"): tr for tr in training_results}
+        selected_name = st.selectbox(
+            "Training Run",
+            options=list(result_options.keys()),
+            help="Choose a training result to visualize model state",
+        )
+        selected_result = result_options[selected_name]
+
+        st.divider()
 
     # Get the model type from settings
     model_type = selected_result.settings.get("model", "espa")
@@ -61,6 +72,33 @@ def render_model_state_page():
         st.write(f"**Dimensions:** {dict(model_state.sizes)}")
         st.write(f"**Coordinates:** {list(model_state.coords)}")
         st.write(f"**Attributes:** {dict(model_state.attrs)}")
+
+    # Display dataset members summary
+    st.header("📊 Training Data Summary")
+    members = get_members_from_settings(selected_result.settings)
+
+    st.markdown(f"""
+    **Dataset Members Used in Training:** {len(members)}
+
+    The following data sources were used to train this model:
+    """)
+
+    # Create a nice display of members with emojis
+    member_display = {
+        "AlphaEarth": "🛰️ AlphaEarth (Satellite Embeddings)",
+        "ArcticDEM": "🏔️ ArcticDEM (Topography)",
+        "ERA5-yearly": "⛅ ERA5 Yearly (Climate)",
+        "ERA5-seasonal": "⛅ ERA5 Seasonal (Summer/Winter)",
+        "ERA5-shoulder": "⛅ ERA5 Shoulder Seasons (JFM/AMJ/JAS/OND)",
+    }
+
+    cols = st.columns(min(len(members), 3))
+    for idx, member in enumerate(members):
+        with cols[idx % 3]:
+            display_name = member_display.get(member, f"📁 {member}")
+            st.info(display_name)
+
+    st.divider()
 
     # Render model-specific visualizations
     if model_type == "espa":
@@ -81,9 +119,28 @@ def render_espa_model_state(model_state: xr.Dataset, selected_result):
     n_features = model_state.sizes["feature"]
     model_state["feature_weights"] *= n_features
 
-    # Extract different feature types
-    embedding_feature_array = extract_embedding_features(model_state)
-    era5_feature_array = extract_era5_features(model_state)
+    # Get members used in training
+    members = get_members_from_settings(selected_result.settings)
+
+    # Extract different feature types based on what was used in training
+    embedding_feature_array = None
+    if "AlphaEarth" in members:
+        embedding_feature_array = extract_embedding_features(model_state)
+
+    era5_yearly_array = None
+    era5_seasonal_array = None
+    era5_shoulder_array = None
+    if "ERA5-yearly" in members:
+        era5_yearly_array = extract_era5_features(model_state, temporal_group="yearly")
+    if "ERA5-seasonal" in members:
+        era5_seasonal_array = extract_era5_features(model_state, temporal_group="seasonal")
+    if "ERA5-shoulder" in members:
+        era5_shoulder_array = extract_era5_features(model_state, temporal_group="shoulder")
+
+    arcticdem_feature_array = None
+    if "ArcticDEM" in members:
+        arcticdem_feature_array = extract_arcticdem_features(model_state)
+
     common_feature_array = extract_common_features(model_state)
 
     # Generate unified colormaps
@@ -107,7 +164,7 @@ def render_espa_model_state(model_state: xr.Dataset, selected_result):
 
         with st.spinner("Generating feature importance plot..."):
             feature_chart = plot_top_features(model_state, top_n=top_n)
-            st.altair_chart(feature_chart, use_container_width=True)
+            st.altair_chart(feature_chart, width="stretch")
 
         st.markdown(
             """
@@ -136,12 +193,12 @@ def render_espa_model_state(model_state: xr.Dataset, selected_result):
         with col1:
             st.markdown("### Assignment Heatmap")
             box_assignment_heatmap = plot_box_assignments(model_state)
-            st.altair_chart(box_assignment_heatmap, use_container_width=True)
+            st.altair_chart(box_assignment_heatmap, width="stretch")
 
         with col2:
             st.markdown("### Box Count by Class")
             box_assignment_bars = plot_box_assignment_bars(model_state, altair_colors)
-            st.altair_chart(box_assignment_bars, use_container_width=True)
+            st.altair_chart(box_assignment_bars, width="stretch")
 
     # Show statistics
     with st.expander("Box Assignment Statistics"):
@@ -179,9 +236,19 @@ def render_espa_model_state(model_state: xr.Dataset, selected_result):
     if embedding_feature_array is not None:
         render_embedding_features(embedding_feature_array)
 
-    # ERA5 features analysis (if present)
-    if era5_feature_array is not None:
-        render_era5_features(era5_feature_array)
+    # ERA5 features analysis (if present) - split by temporal group
+    if era5_yearly_array is not None:
+        render_era5_features(era5_yearly_array, temporal_group="Yearly")
+
+    if era5_seasonal_array is not None:
+        render_era5_features(era5_seasonal_array, temporal_group="Seasonal")
+
+    if era5_shoulder_array is not None:
+        render_era5_features(era5_shoulder_array, temporal_group="Shoulder")
+
+    # ArcticDEM features analysis (if present)
+    if arcticdem_feature_array is not None:
+        render_arcticdem_features(arcticdem_feature_array)
 
     # Common features analysis (if present)
     if common_feature_array is not None:
@@ -237,7 +304,7 @@ def render_xgboost_model_state(model_state: xr.Dataset, selected_result):
 
     with st.spinner("Generating feature importance plot..."):
         importance_chart = plot_xgboost_feature_importance(model_state, importance_type=importance_type, top_n=top_n)
-        st.altair_chart(importance_chart, use_container_width=True)
+        st.altair_chart(importance_chart, width="stretch")
 
     # Comparison of importance types
     st.subheader("Importance Type Comparison")
@@ -245,7 +312,7 @@ def render_xgboost_model_state(model_state: xr.Dataset, selected_result):
 
     with st.spinner("Generating importance comparison..."):
         comparison_chart = plot_xgboost_importance_comparison(model_state, top_n=15)
-        st.altair_chart(comparison_chart, use_container_width=True)
+        st.altair_chart(comparison_chart, width="stretch")
 
     # Statistics
     with st.expander("Model Statistics"):
@@ -255,6 +322,64 @@ def render_xgboost_model_state(model_state: xr.Dataset, selected_result):
             st.metric("Number of Trees", model_state.attrs.get("n_trees", "N/A"))
         with col2:
             st.metric("Total Features", model_state.sizes.get("feature", "N/A"))
+
+    # Feature source analysis
+    st.subheader("Feature Importance by Data Source")
+    st.markdown(
+        """
+        Breakdown of feature importance by data source (AlphaEarth embeddings, ERA5 climate,
+        ArcticDEM topography, and common features).
+        """
+    )
+
+    # Get members used in training
+    members = get_members_from_settings(selected_result.settings)
+
+    # Extract features by source using the selected importance type
+    importance_var = f"feature_importance_{importance_type}"
+
+    embedding_feature_array = None
+    if "AlphaEarth" in members:
+        embedding_feature_array = extract_embedding_features(model_state, importance_type=importance_var)
+
+    era5_yearly_array = None
+    era5_seasonal_array = None
+    era5_shoulder_array = None
+    if "ERA5-yearly" in members:
+        era5_yearly_array = extract_era5_features(model_state, importance_type=importance_var, temporal_group="yearly")
+    if "ERA5-seasonal" in members:
+        era5_seasonal_array = extract_era5_features(
+            model_state, importance_type=importance_var, temporal_group="seasonal"
+        )
+    if "ERA5-shoulder" in members:
+        era5_shoulder_array = extract_era5_features(
+            model_state, importance_type=importance_var, temporal_group="shoulder"
+        )
+
+    arcticdem_feature_array = None
+    if "ArcticDEM" in members:
+        arcticdem_feature_array = extract_arcticdem_features(model_state, importance_type=importance_var)
+
+    common_feature_array = extract_common_features(model_state, importance_type=importance_var)
+
+    # Render each source's features if present
+    if embedding_feature_array is not None:
+        render_embedding_features(embedding_feature_array)
+
+    if era5_yearly_array is not None:
+        render_era5_features(era5_yearly_array, temporal_group="Yearly")
+
+    if era5_seasonal_array is not None:
+        render_era5_features(era5_seasonal_array, temporal_group="Seasonal")
+
+    if era5_shoulder_array is not None:
+        render_era5_features(era5_shoulder_array, temporal_group="Shoulder")
+
+    if arcticdem_feature_array is not None:
+        render_arcticdem_features(arcticdem_feature_array)
+
+    if common_feature_array is not None:
+        render_common_features(common_feature_array)
 
 
 def render_rf_model_state(model_state: xr.Dataset, selected_result):
@@ -302,7 +427,7 @@ def render_rf_model_state(model_state: xr.Dataset, selected_result):
 
     with st.spinner("Generating feature importance plot..."):
         importance_chart = plot_rf_feature_importance(model_state, top_n=top_n)
-        st.altair_chart(importance_chart, use_container_width=True)
+        st.altair_chart(importance_chart, width="stretch")
 
     # Tree statistics (only if available - sklearn RF has them, cuML RF doesn't)
     if not is_cuml and "tree_depths" in model_state:
@@ -315,11 +440,11 @@ def render_rf_model_state(model_state: xr.Dataset, selected_result):
             chart_depths, chart_leaves, chart_nodes = plot_rf_tree_statistics(model_state)
             col1, col2, col3 = st.columns(3)
             with col1:
-                st.altair_chart(chart_depths, use_container_width=True)
+                st.altair_chart(chart_depths, width="stretch")
             with col2:
-                st.altair_chart(chart_leaves, use_container_width=True)
+                st.altair_chart(chart_leaves, width="stretch")
             with col3:
-                st.altair_chart(chart_nodes, use_container_width=True)
+                st.altair_chart(chart_nodes, width="stretch")
 
         # Statistics
         with st.expander("Forest Statistics"):
@@ -344,6 +469,64 @@ def render_rf_model_state(model_state: xr.Dataset, selected_result):
                 st.metric("Mean Nodes", f"{nodes.mean():.2f}")
                 st.metric("Max Nodes", f"{nodes.max()}")
                 st.metric("Min Nodes", f"{nodes.min()}")
+
+    # Feature source analysis
+    st.subheader("Feature Importance by Data Source")
+    st.markdown(
+        """
+        Breakdown of feature importance by data source (AlphaEarth embeddings, ERA5 climate,
+        ArcticDEM topography, and common features).
+        """
+    )
+
+    # Get members used in training
+    members = get_members_from_settings(selected_result.settings)
+
+    # Extract features by source
+    embedding_feature_array = None
+    if "AlphaEarth" in members:
+        embedding_feature_array = extract_embedding_features(model_state, importance_type="feature_importance")
+
+    era5_yearly_array = None
+    era5_seasonal_array = None
+    era5_shoulder_array = None
+    if "ERA5-yearly" in members:
+        era5_yearly_array = extract_era5_features(
+            model_state, importance_type="feature_importance", temporal_group="yearly"
+        )
+    if "ERA5-seasonal" in members:
+        era5_seasonal_array = extract_era5_features(
+            model_state, importance_type="feature_importance", temporal_group="seasonal"
+        )
+    if "ERA5-shoulder" in members:
+        era5_shoulder_array = extract_era5_features(
+            model_state, importance_type="feature_importance", temporal_group="shoulder"
+        )
+
+    arcticdem_feature_array = None
+    if "ArcticDEM" in members:
+        arcticdem_feature_array = extract_arcticdem_features(model_state, importance_type="feature_importance")
+
+    common_feature_array = extract_common_features(model_state, importance_type="feature_importance")
+
+    # Render each source's features if present
+    if embedding_feature_array is not None:
+        render_embedding_features(embedding_feature_array)
+
+    if era5_yearly_array is not None:
+        render_era5_features(era5_yearly_array, temporal_group="Yearly")
+
+    if era5_seasonal_array is not None:
+        render_era5_features(era5_seasonal_array, temporal_group="Seasonal")
+
+    if era5_shoulder_array is not None:
+        render_era5_features(era5_shoulder_array, temporal_group="Shoulder")
+
+    if arcticdem_feature_array is not None:
+        render_arcticdem_features(arcticdem_feature_array)
+
+    if common_feature_array is not None:
+        render_common_features(common_feature_array)
 
 
 def render_knn_model_state(model_state: xr.Dataset, selected_result):
@@ -402,18 +585,18 @@ def render_embedding_features(embedding_feature_array):
             chart_agg, chart_band, chart_year = plot_embedding_aggregation_summary(embedding_feature_array)
             col1, col2, col3 = st.columns(3)
             with col1:
-                st.altair_chart(chart_agg, use_container_width=True)
+                st.altair_chart(chart_agg, width="stretch")
             with col2:
-                st.altair_chart(chart_band, use_container_width=True)
+                st.altair_chart(chart_band, width="stretch")
             with col3:
-                st.altair_chart(chart_year, use_container_width=True)
+                st.altair_chart(chart_year, width="stretch")
 
         # Detailed heatmap
         st.markdown("### Detailed Heatmap by Aggregation")
         st.markdown("Shows the weight of each band-year combination for each aggregation type.")
         with st.spinner("Generating heatmap..."):
             heatmap_chart = plot_embedding_heatmap(embedding_feature_array)
-            st.altair_chart(heatmap_chart, use_container_width=True)
+            st.altair_chart(heatmap_chart, width="stretch")
 
         # Statistics
         with st.expander("Embedding Feature Statistics"):
@@ -436,13 +619,21 @@ def render_embedding_features(embedding_feature_array):
             st.dataframe(top_emb, width="stretch")
 
 
-def render_era5_features(era5_feature_array):
-    """Render ERA5 feature visualizations."""
+def render_era5_features(era5_feature_array, temporal_group: str = ""):
+    """Render ERA5 feature visualizations.
+
+    Args:
+        era5_feature_array: ERA5 feature importance array.
+        temporal_group: Name of the temporal grouping (e.g., "Yearly", "Seasonal", "Shoulder").
+
+    """
+    group_suffix = f" ({temporal_group})" if temporal_group else ""
+
     with st.container(border=True):
-        st.header("⛅ ERA5 Feature Analysis")
+        st.header(f"⛅ ERA5 Feature Analysis{group_suffix}")
         st.markdown(
-            """
-            Analysis of ERA5 climate features showing which variables and time periods
+            f"""
+            Analysis of ERA5 climate features{" for " + temporal_group.lower() + " aggregation" if temporal_group else ""} showing which variables and time periods
             are most important for the model predictions.
             """
         )
@@ -450,19 +641,50 @@ def render_era5_features(era5_feature_array):
         # Summary bar charts
         st.markdown("### Importance by Dimension")
         with st.spinner("Generating ERA5 dimension summaries..."):
-            chart_variable, chart_time = plot_era5_summary(era5_feature_array)
-            col1, col2 = st.columns(2)
-            with col1:
-                st.altair_chart(chart_variable, use_container_width=True)
-            with col2:
-                st.altair_chart(chart_time, use_container_width=True)
+            charts = plot_era5_summary(era5_feature_array)
+
+            # Check if this is seasonal/shoulder data (returns 3 charts) or yearly (returns 2 charts)
+            if len(charts) == 3:
+                chart_variable, chart_season, chart_year = charts
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.altair_chart(chart_variable, width="stretch")
+                with col2:
+                    st.altair_chart(chart_season, width="stretch")
+                with col3:
+                    st.altair_chart(chart_year, width="stretch")
+            else:
+                chart_variable, chart_time = charts
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.altair_chart(chart_variable, width="stretch")
+                with col2:
+                    st.altair_chart(chart_time, width="stretch")
 
         # Detailed heatmap
         st.markdown("### Detailed Heatmap")
-        st.markdown("Shows the weight of each variable-time combination.")
-        with st.spinner("Generating ERA5 heatmap..."):
-            era5_heatmap_chart = plot_era5_heatmap(era5_feature_array)
-            st.altair_chart(era5_heatmap_chart, use_container_width=True)
+
+        # Check if this is seasonal/shoulder data
+        has_season = "season" in era5_feature_array.dims
+
+        if has_season:
+            st.markdown("Shows the weight of each variable-season-year combination.")
+            with st.spinner("Generating ERA5 season heatmap..."):
+                era5_heatmap_chart = plot_era5_heatmap(era5_feature_array)
+                st.altair_chart(era5_heatmap_chart, width="stretch")
+
+            # Add time-based heatmap for seasonal/shoulder
+            st.markdown("### By Time Heatmap")
+            st.markdown("Shows temporal trends by averaging over seasons.")
+            with st.spinner("Generating ERA5 time heatmap..."):
+                era5_time_heatmap_chart = plot_era5_time_heatmap(era5_feature_array)
+                if era5_time_heatmap_chart is not None:
+                    st.altair_chart(era5_time_heatmap_chart, width="stretch")
+        else:
+            st.markdown("Shows the weight of each variable-time combination.")
+            with st.spinner("Generating ERA5 heatmap..."):
+                era5_heatmap_chart = plot_era5_heatmap(era5_feature_array)
+                st.altair_chart(era5_heatmap_chart, width="stretch")
 
         # Statistics
         with st.expander("ERA5 Feature Statistics"):
@@ -481,8 +703,59 @@ def render_era5_features(era5_feature_array):
             # Show top ERA5 features
             st.write("**Top 10 ERA5 Features:**")
             era5_df = era5_feature_array.to_dataframe(name="weight").reset_index()
-            top_era5 = era5_df.nlargest(10, "weight")[["variable", "time", "weight"]]
+            # Get all columns except 'weight' for display
+            display_cols = [col for col in era5_df.columns if col != "weight"] + ["weight"]
+            top_era5 = era5_df.nlargest(10, "weight")[display_cols]
             st.dataframe(top_era5, width="stretch")
+
+
+def render_arcticdem_features(arcticdem_feature_array):
+    """Render ArcticDEM feature visualizations."""
+    with st.container(border=True):
+        st.header("🏔️ ArcticDEM Feature Analysis")
+        st.markdown(
+            """
+            Analysis of ArcticDEM topographic features showing which terrain variables and
+            aggregations are most important for the model predictions.
+            """
+        )
+
+        # Summary bar charts
+        st.markdown("### Importance by Dimension")
+        with st.spinner("Generating ArcticDEM dimension summaries..."):
+            chart_variable, chart_agg = plot_arcticdem_summary(arcticdem_feature_array)
+            col1, col2 = st.columns(2)
+            with col1:
+                st.altair_chart(chart_variable, width="stretch")
+            with col2:
+                st.altair_chart(chart_agg, width="stretch")
+
+        # Detailed heatmap
+        st.markdown("### Detailed Heatmap")
+        st.markdown("Shows the weight of each variable-aggregation combination.")
+        with st.spinner("Generating ArcticDEM heatmap..."):
+            arcticdem_heatmap_chart = plot_arcticdem_heatmap(arcticdem_feature_array)
+            st.altair_chart(arcticdem_heatmap_chart, width="stretch")
+
+        # Statistics
+        with st.expander("ArcticDEM Feature Statistics"):
+            st.write("**Overall Statistics:**")
+            n_arcticdem_features = arcticdem_feature_array.size
+            mean_weight = float(arcticdem_feature_array.mean().values)
+            max_weight = float(arcticdem_feature_array.max().values)
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("Total ArcticDEM Features", n_arcticdem_features)
+            with col2:
+                st.metric("Mean Weight", f"{mean_weight:.4f}")
+            with col3:
+                st.metric("Max Weight", f"{max_weight:.4f}")
+
+            # Show top ArcticDEM features
+            st.write("**Top 10 ArcticDEM Features:**")
+            arcticdem_df = arcticdem_feature_array.to_dataframe(name="weight").reset_index()
+            top_arcticdem = arcticdem_df.nlargest(10, "weight")[["variable", "agg", "weight"]]
+            st.dataframe(top_arcticdem, width="stretch")
 
 
 def render_common_features(common_feature_array):
@@ -499,7 +772,7 @@ def render_common_features(common_feature_array):
         # Bar chart showing all common feature weights
         with st.spinner("Generating common features chart..."):
             common_chart = plot_common_features(common_feature_array)
-            st.altair_chart(common_chart, use_container_width=True)
+            st.altair_chart(common_chart, width="stretch")
 
         # Statistics
         with st.expander("Common Feature Statistics"):

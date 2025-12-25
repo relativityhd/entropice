@@ -35,7 +35,7 @@ def render_performance_summary(results: pd.DataFrame, refit_metric: str):
             best_score = results[col].max()
             best_scores.append({"Metric": metric_name, "Best Score": f"{best_score:.4f}"})
 
-        st.dataframe(pd.DataFrame(best_scores), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(best_scores), hide_index=True, width="stretch")
 
     with col2:
         st.markdown("#### Score Statistics")
@@ -51,7 +51,7 @@ def render_performance_summary(results: pd.DataFrame, refit_metric: str):
                 }
             )
 
-        st.dataframe(pd.DataFrame(score_stats), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(score_stats), hide_index=True, width="stretch")
 
     # Show best parameter combination in a cleaner format (similar to old dashboard)
     st.markdown("#### 🏆 Best Parameter Combination")
@@ -305,7 +305,7 @@ def render_parameter_distributions(results: pd.DataFrame, settings: dict | None 
                                 .properties(height=250, title=param_name)
                             )
 
-                    st.altair_chart(chart, use_container_width=True)
+                    st.altair_chart(chart, width="stretch")
 
                 else:
                     # Categorical parameter - use bar chart
@@ -323,7 +323,7 @@ def render_parameter_distributions(results: pd.DataFrame, settings: dict | None 
                         .properties(height=250, title=param_name)
                     )
 
-                    st.altair_chart(chart, use_container_width=True)
+                    st.altair_chart(chart, width="stretch")
 
 
 def render_score_vs_parameter(results: pd.DataFrame, metric: str):
@@ -411,7 +411,7 @@ def render_score_vs_parameter(results: pd.DataFrame, metric: str):
                             .properties(height=300, title=f"{metric} vs {param_name}")
                         )
 
-                    st.altair_chart(chart, use_container_width=True)
+                    st.altair_chart(chart, width="stretch")
 
                 else:
                     # Categorical parameter - box plot
@@ -428,7 +428,7 @@ def render_score_vs_parameter(results: pd.DataFrame, metric: str):
                         .properties(height=300, title=f"{metric} vs {param_name}")
                     )
 
-                    st.altair_chart(chart, use_container_width=True)
+                    st.altair_chart(chart, width="stretch")
 
 
 def render_parameter_correlation(results: pd.DataFrame, metric: str):
@@ -481,7 +481,7 @@ def render_parameter_correlation(results: pd.DataFrame, metric: str):
         .properties(height=max(200, len(correlations) * 30))
     )
 
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 def render_binned_parameter_space(results: pd.DataFrame, metric: str):
@@ -673,7 +673,7 @@ def _render_2d_param_plot(
         .interactive()
     )
 
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 def render_score_evolution(results: pd.DataFrame, metric: str):
@@ -722,7 +722,7 @@ def render_score_evolution(results: pd.DataFrame, metric: str):
         .properties(height=400)
     )
 
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
     # Show statistics
     col1, col2, col3, col4 = st.columns(4)
@@ -831,19 +831,37 @@ def render_multi_metric_comparison(results: pd.DataFrame):
     else:
         tooltip_list.append(color_col)
 
+    # Calculate axis domains starting from min values
+    x_min = df_plot[metric1].min()
+    x_max = df_plot[metric1].max()
+    y_min = df_plot[metric2].min()
+    y_max = df_plot[metric2].max()
+
+    # Add small padding (2% of range) for better visualization
+    x_padding = (x_max - x_min) * 0.02
+    y_padding = (y_max - y_min) * 0.02
+
     chart = (
         alt.Chart(df_plot)
         .mark_circle(size=60, opacity=0.6)
         .encode(
-            alt.X(metric1, title=metric1.replace("_", " ").title()),
-            alt.Y(metric2, title=metric2.replace("_", " ").title()),
+            alt.X(
+                metric1,
+                title=metric1.replace("_", " ").title(),
+                scale=alt.Scale(domain=[x_min - x_padding, x_max + x_padding]),
+            ),
+            alt.Y(
+                metric2,
+                title=metric2.replace("_", " ").title(),
+                scale=alt.Scale(domain=[y_min - y_padding, y_max + y_padding]),
+            ),
             alt.Color(color_col, scale=color_scale, title=color_col.replace("_", " ").title()),
             tooltip=tooltip_list,
         )
         .properties(height=500)
     )
 
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
     # Calculate correlation
     corr = df_plot[[metric1, metric2]].corr().iloc[0, 1]
@@ -1015,7 +1033,7 @@ def render_espa_binned_parameter_space(results: pd.DataFrame, metric: str, k_bin
             )
         )
 
-        st.altair_chart(chart, use_container_width=True)
+        st.altair_chart(chart, width="stretch")
 
         # Show statistics about the binning
         n_bins = len(bin_order)
@@ -1073,4 +1091,4 @@ def render_top_configurations(results: pd.DataFrame, metric: str, top_n: int = 1
     score_col_display = metric.replace("_", " ").title()
     display_df[score_col_display] = display_df[score_col_display].apply(lambda x: f"{x:.4f}")
 
-    st.dataframe(display_df, hide_index=True, use_container_width=True)
+    st.dataframe(display_df, hide_index=True, width="stretch")

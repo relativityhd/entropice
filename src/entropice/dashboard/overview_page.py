@@ -96,7 +96,7 @@ def render_overview_page():
     st.subheader("Detailed Results")
 
     for tr in training_results:
-        with st.expander(tr.name):
+        with st.expander(tr.get_display_name("task_first")):
             col1, col2 = st.columns([1, 2])
 
             with col1:

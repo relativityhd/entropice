@@ -36,8 +36,8 @@ def render_training_analysis_page():
     with st.sidebar:
         st.header("Select Training Run")
 
-        # Create selection options
-        training_options = {tr.name: tr for tr in training_results}
+        # Create selection options with task-first naming
+        training_options = {tr.get_display_name("task_first"): tr for tr in training_results}
 
         selected_name = st.selectbox(
             "Training Run",
@@ -163,7 +163,7 @@ def render_training_analysis_page():
     with st.expander("📋 Parameter Space Summary", expanded=False):
         param_summary = get_parameter_space_summary(results)
         if not param_summary.empty:
-            st.dataframe(param_summary, hide_index=True, use_container_width=True)
+            st.dataframe(param_summary, hide_index=True, width="stretch")
         else:
             st.info("No parameter information available.")
 
@@ -226,7 +226,7 @@ def render_training_analysis_page():
                 data=csv_data,
                 file_name=f"{selected_result.path.name}_results.csv",
                 mime="text/csv",
-                use_container_width=True,
+                width="stretch",
             )
 
         with col2:
@@ -239,9 +239,9 @@ def render_training_analysis_page():
                 data=settings_json,
                 file_name=f"{selected_result.path.name}_settings.json",
                 mime="application/json",
-                use_container_width=True,
+                width="stretch",
             )
 
         # Show raw data preview
         st.subheader("Raw Data Preview")
-        st.dataframe(results.head(100), use_container_width=True)
+        st.dataframe(results.head(100), width="stretch")

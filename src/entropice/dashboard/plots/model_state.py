@@ -69,6 +69,13 @@ def plot_embedding_heatmap(embedding_array: xr.DataArray) -> alt.Chart:
         Altair chart showing the heatmap.
 
     """
+    # Filter out "count" aggregation if present
+    if "agg" in embedding_array.dims:
+        agg_values = embedding_array.coords["agg"].values
+        non_count_aggs = [agg for agg in agg_values if agg != "count"]
+        if non_count_aggs:
+            embedding_array = embedding_array.sel(agg=non_count_aggs)
+
     # Convert to DataFrame for plotting
     df = embedding_array.to_dataframe(name="weight").reset_index()
 
@@ -81,7 +88,7 @@ def plot_embedding_heatmap(embedding_array: xr.DataArray) -> alt.Chart:
             y=alt.Y("band:O", title="Band", sort=alt.SortField(field="band", order="ascending")),
             color=alt.Color(
                 "weight:Q",
-                scale=alt.Scale(scheme="redblue", domainMid=0),
+                scale=alt.Scale(scheme="blues"),
                 title="Weight",
             ),
             tooltip=[
@@ -108,15 +115,22 @@ def plot_embedding_aggregation_summary(embedding_array: xr.DataArray) -> tuple[a
         Tuple of three Altair charts (by_agg, by_band, by_year).
 
     """
+    # Filter out "count" aggregation if present
+    if "agg" in embedding_array.dims:
+        agg_values = embedding_array.coords["agg"].values
+        non_count_aggs = [agg for agg in agg_values if agg != "count"]
+        if non_count_aggs:
+            embedding_array = embedding_array.sel(agg=non_count_aggs)
+
     # Aggregate by different dimensions
     by_agg = embedding_array.mean(dim=["band", "year"]).to_pandas().abs()
     by_band = embedding_array.mean(dim=["agg", "year"]).to_pandas().abs()
     by_year = embedding_array.mean(dim=["agg", "band"]).to_pandas().abs()
 
-    # Create DataFrames
-    df_agg = pd.DataFrame({"dimension": by_agg.index, "mean_abs_weight": by_agg.to_numpy()})
-    df_band = pd.DataFrame({"dimension": by_band.index, "mean_abs_weight": by_band.to_numpy()})
-    df_year = pd.DataFrame({"dimension": by_year.index, "mean_abs_weight": by_year.to_numpy()})
+    # Create DataFrames, handling potential MultiIndex
+    df_agg = pd.DataFrame({"dimension": by_agg.index.astype(str), "mean_abs_weight": by_agg.values})
+    df_band = pd.DataFrame({"dimension": by_band.index.astype(str), "mean_abs_weight": by_band.values})
+    df_year = pd.DataFrame({"dimension": by_year.index.astype(str), "mean_abs_weight": by_year.values})
 
     # Sort by weight
     df_agg = df_agg.sort_values("mean_abs_weight", ascending=True)
@@ -185,10 +199,10 @@ def plot_embedding_aggregation_summary(embedding_array: xr.DataArray) -> tuple[a
 
 
 def plot_era5_heatmap(era5_array: xr.DataArray) -> alt.Chart:
-    """Create a heatmap showing ERA5 feature weights across variables and time.
+    """Create a heatmap showing ERA5 feature weights across variables and time/season.
 
     Args:
-        era5_array: DataArray with dimensions (variable, time) containing feature weights.
+        era5_array: DataArray with dimensions (variable, time) or (variable, season, year) containing feature weights.
 
     Returns:
         Altair chart showing the heatmap.
@@ -197,12 +211,89 @@ def plot_era5_heatmap(era5_array: xr.DataArray) -> alt.Chart:
     # Convert to DataFrame for plotting
     df = era5_array.to_dataframe(name="weight").reset_index()
 
+    # Determine if this is seasonal/shoulder data (has 'season' dimension)
+    has_season = "season" in df.columns
+
+    if has_season:
+        # For seasonal/shoulder: create faceted heatmap by season
+        chart = (
+            alt.Chart(df)
+            .mark_rect()
+            .encode(
+                x=alt.X("year:N", title="Year", sort=None),
+                y=alt.Y("variable:N", title="Variable", sort="-color"),
+                color=alt.Color(
+                    "weight:Q",
+                    scale=alt.Scale(scheme="redblue", domainMid=0),
+                    title="Weight",
+                ),
+                tooltip=[
+                    alt.Tooltip("variable:N", title="Variable"),
+                    alt.Tooltip("season:N", title="Season"),
+                    alt.Tooltip("year:N", title="Year"),
+                    alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+                ],
+            )
+            .properties(width=200, height=300)
+            .facet(facet=alt.Facet("season:N", title="Season"), columns=4)
+        )
+    else:
+        # For yearly: simple heatmap
+        chart = (
+            alt.Chart(df)
+            .mark_rect()
+            .encode(
+                x=alt.X("time:N", title="Time", sort=None),
+                y=alt.Y("variable:N", title="Variable", sort="-color"),
+                color=alt.Color(
+                    "weight:Q",
+                    scale=alt.Scale(scheme="redblue", domainMid=0),
+                    title="Weight",
+                ),
+                tooltip=[
+                    alt.Tooltip("variable:N", title="Variable"),
+                    alt.Tooltip("time:N", title="Time"),
+                    alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+                ],
+            )
+            .properties(
+                height=400,
+                title="ERA5 Feature Weights Heatmap",
+            )
+        )
+
+    return chart
+
+
+def plot_era5_time_heatmap(era5_array: xr.DataArray) -> alt.Chart:
+    """Create a heatmap showing ERA5 feature weights by variable and year (averaging over season).
+
+    This is specifically for seasonal/shoulder data to show temporal trends.
+
+    Args:
+        era5_array: DataArray with dimensions (variable, season, year, agg) containing feature weights.
+
+    Returns:
+        Altair chart showing the variable-year heatmap.
+
+    """
+    # Check if this has season dimension
+    if "season" not in era5_array.dims:
+        return None
+
+    # Average over season and agg to get (variable, year)
+    dims_to_avg = [d for d in era5_array.dims if d not in ["variable", "year"]]
+    by_time = era5_array.mean(dim=dims_to_avg)
+
+    # Convert to DataFrame for plotting
+    df = by_time.to_dataframe(name="weight").reset_index()
+
     # Create heatmap
     chart = (
         alt.Chart(df)
         .mark_rect()
         .encode(
-            x=alt.X("time:N", title="Time", sort=None),
+            x=alt.X("year:N", title="Year", sort=None),
             y=alt.Y("variable:N", title="Variable", sort="-color"),
             color=alt.Color(
                 "weight:Q",
@@ -211,40 +302,233 @@ def plot_era5_heatmap(era5_array: xr.DataArray) -> alt.Chart:
             ),
             tooltip=[
                 alt.Tooltip("variable:N", title="Variable"),
-                alt.Tooltip("time:N", title="Time"),
-                alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+                alt.Tooltip("year:N", title="Year"),
+                alt.Tooltip("weight:Q", format=".4f", title="Avg Weight"),
             ],
         )
         .properties(
             height=400,
-            title="ERA5 Feature Weights Heatmap",
+            title="ERA5 Feature Weights by Time (averaged over seasons)",
         )
     )
 
     return chart
 
 
-def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, alt.Chart]:
-    """Create bar charts summarizing ERA5 weights by variable and time.
+def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
+    """Create bar charts summarizing ERA5 weights by variable and time/season.
 
     Args:
-        era5_array: DataArray with dimensions (variable, time) containing feature weights.
+        era5_array: DataArray with dimensions (variable, time) or (variable, season, year, agg) containing feature weights.
 
     Returns:
-        Tuple of two Altair charts (by_variable, by_time).
+        Tuple of Altair charts:
+        - For yearly data: (by_variable, by_time)
+        - For seasonal/shoulder data: (by_variable, by_season, by_year)
+
+    """
+    # Determine which dimensions to average over
+    dims_to_avg_for_var = [d for d in era5_array.dims if d != "variable"]
+
+    # Check if this is seasonal/shoulder data
+    has_season = "season" in era5_array.dims
+
+    # Aggregate by variable (average over all other dimensions)
+    by_variable = era5_array.mean(dim=dims_to_avg_for_var).to_pandas().abs()
+
+    if has_season:
+        # For seasonal/shoulder: aggregate by season and year
+        dims_to_avg_for_season = [d for d in era5_array.dims if d != "season"]
+        by_season = era5_array.mean(dim=dims_to_avg_for_season).to_pandas().abs()
+
+        dims_to_avg_for_year = [d for d in era5_array.dims if d != "year"]
+        by_year = era5_array.mean(dim=dims_to_avg_for_year).to_pandas().abs()
+
+        # Create DataFrames
+        df_variable = pd.DataFrame({"dimension": by_variable.index.astype(str), "mean_abs_weight": by_variable.values})
+        df_season = pd.DataFrame({"dimension": by_season.index.astype(str), "mean_abs_weight": by_season.values})
+        df_year = pd.DataFrame({"dimension": by_year.index.astype(str), "mean_abs_weight": by_year.values})
+
+        # Sort by weight
+        df_variable = df_variable.sort_values("mean_abs_weight", ascending=True)
+        df_season = df_season.sort_values("mean_abs_weight", ascending=True)
+        df_year = df_year.sort_values("mean_abs_weight", ascending=True)
+
+        chart_variable = (
+            alt.Chart(df_variable)
+            .mark_bar()
+            .encode(
+                y=alt.Y("dimension:N", title="Variable", sort="-x", axis=alt.Axis(labelLimit=300)),
+                x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+                color=alt.Color(
+                    "mean_abs_weight:Q",
+                    scale=alt.Scale(scheme="purples"),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("dimension:N", title="Variable"),
+                    alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+                ],
+            )
+            .properties(width=400, height=300, title="By Variable")
+        )
+
+        chart_season = (
+            alt.Chart(df_season)
+            .mark_bar()
+            .encode(
+                y=alt.Y("dimension:N", title="Season", sort="-x", axis=alt.Axis(labelLimit=200)),
+                x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+                color=alt.Color(
+                    "mean_abs_weight:Q",
+                    scale=alt.Scale(scheme="teals"),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("dimension:N", title="Season"),
+                    alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+                ],
+            )
+            .properties(width=400, height=300, title="By Season")
+        )
+
+        chart_year = (
+            alt.Chart(df_year)
+            .mark_bar()
+            .encode(
+                y=alt.Y("dimension:O", title="Year", sort="-x", axis=alt.Axis(labelLimit=200)),
+                x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+                color=alt.Color(
+                    "mean_abs_weight:Q",
+                    scale=alt.Scale(scheme="oranges"),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("dimension:O", title="Year"),
+                    alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+                ],
+            )
+            .properties(width=400, height=300, title="By Time")
+        )
+
+        return chart_variable, chart_season, chart_year
+    else:
+        # For yearly: aggregate by time
+        dims_to_avg_for_time = [d for d in era5_array.dims if d != "time"]
+        by_time = era5_array.mean(dim=dims_to_avg_for_time).to_pandas().abs()
+
+        # Create DataFrames, handling potential MultiIndex
+        df_variable = pd.DataFrame({"dimension": by_variable.index.astype(str), "mean_abs_weight": by_variable.values})
+        df_time = pd.DataFrame({"dimension": by_time.index.astype(str), "mean_abs_weight": by_time.values})
+
+        # Sort by weight
+        df_variable = df_variable.sort_values("mean_abs_weight", ascending=True)
+        df_time = df_time.sort_values("mean_abs_weight", ascending=True)
+
+        # Create charts with different colors
+        chart_variable = (
+            alt.Chart(df_variable)
+            .mark_bar()
+            .encode(
+                y=alt.Y("dimension:N", title="Variable", sort="-x", axis=alt.Axis(labelLimit=300)),
+                x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+                color=alt.Color(
+                    "mean_abs_weight:Q",
+                    scale=alt.Scale(scheme="purples"),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("dimension:N", title="Variable"),
+                    alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+                ],
+            )
+            .properties(width=400, height=300, title="By Variable")
+        )
+
+        chart_time = (
+            alt.Chart(df_time)
+            .mark_bar()
+            .encode(
+                y=alt.Y("dimension:N", title="Time", sort="-x", axis=alt.Axis(labelLimit=200)),
+                x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
+                color=alt.Color(
+                    "mean_abs_weight:Q",
+                    scale=alt.Scale(scheme="teals"),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("dimension:N", title="Time"),
+                    alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
+                ],
+            )
+            .properties(width=400, height=300, title="By Time")
+        )
+
+        return chart_variable, chart_time
+
+
+def plot_arcticdem_heatmap(arcticdem_array: xr.DataArray) -> alt.Chart:
+    """Create a heatmap showing ArcticDEM feature weights across variables and aggregations.
+
+    Args:
+        arcticdem_array: DataArray with dimensions (variable, agg) containing feature weights.
+
+    Returns:
+        Altair chart showing the heatmap.
+
+    """
+    # Convert to DataFrame for plotting
+    df = arcticdem_array.to_dataframe(name="weight").reset_index()
+
+    # Create heatmap
+    chart = (
+        alt.Chart(df)
+        .mark_rect()
+        .encode(
+            x=alt.X("agg:N", title="Aggregation", sort=None),
+            y=alt.Y("variable:N", title="Variable", sort="-color"),
+            color=alt.Color(
+                "weight:Q",
+                scale=alt.Scale(scheme="redblue", domainMid=0),
+                title="Weight",
+            ),
+            tooltip=[
+                alt.Tooltip("variable:N", title="Variable"),
+                alt.Tooltip("agg:N", title="Aggregation"),
+                alt.Tooltip("weight:Q", format=".4f", title="Weight"),
+            ],
+        )
+        .properties(
+            width=400,
+            height=300,
+            title="ArcticDEM Feature Weights Heatmap",
+        )
+    )
+
+    return chart
+
+
+def plot_arcticdem_summary(arcticdem_array: xr.DataArray) -> tuple[alt.Chart, alt.Chart]:
+    """Create bar charts summarizing ArcticDEM weights by variable and aggregation.
+
+    Args:
+        arcticdem_array: DataArray with dimensions (variable, agg) containing feature weights.
+
+    Returns:
+        Tuple of two Altair charts (by_variable, by_agg).
 
     """
     # Aggregate by different dimensions
-    by_variable = era5_array.mean(dim="time").to_pandas().abs()
-    by_time = era5_array.mean(dim="variable").to_pandas().abs()
+    by_variable = arcticdem_array.mean(dim="agg").to_pandas().abs()
+    by_agg = arcticdem_array.mean(dim="variable").to_pandas().abs()
 
-    # Create DataFrames
-    df_variable = pd.DataFrame({"dimension": by_variable.index, "mean_abs_weight": by_variable.to_numpy()})
-    df_time = pd.DataFrame({"dimension": by_time.index, "mean_abs_weight": by_time.to_numpy()})
+    # Create DataFrames, handling potential MultiIndex
+    df_variable = pd.DataFrame({"dimension": by_variable.index.astype(str), "mean_abs_weight": by_variable.values})
+    df_agg = pd.DataFrame({"dimension": by_agg.index.astype(str), "mean_abs_weight": by_agg.values})
 
     # Sort by weight
     df_variable = df_variable.sort_values("mean_abs_weight", ascending=True)
-    df_time = df_time.sort_values("mean_abs_weight", ascending=True)
+    df_agg = df_agg.sort_values("mean_abs_weight", ascending=True)
 
     # Create charts with different colors
     chart_variable = (
@@ -255,7 +539,7 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, alt.Chart]:
             x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
             color=alt.Color(
                 "mean_abs_weight:Q",
-                scale=alt.Scale(scheme="purples"),
+                scale=alt.Scale(scheme="browns"),
                 legend=None,
             ),
             tooltip=[
@@ -266,26 +550,26 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, alt.Chart]:
         .properties(width=400, height=300, title="By Variable")
     )
 
-    chart_time = (
-        alt.Chart(df_time)
+    chart_agg = (
+        alt.Chart(df_agg)
         .mark_bar()
         .encode(
-            y=alt.Y("dimension:N", title="Time", sort="-x", axis=alt.Axis(labelLimit=200)),
+            y=alt.Y("dimension:N", title="Aggregation", sort="-x", axis=alt.Axis(labelLimit=200)),
             x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
             color=alt.Color(
                 "mean_abs_weight:Q",
-                scale=alt.Scale(scheme="teals"),
+                scale=alt.Scale(scheme="reds"),
                 legend=None,
             ),
             tooltip=[
-                alt.Tooltip("dimension:N", title="Time"),
+                alt.Tooltip("dimension:N", title="Aggregation"),
                 alt.Tooltip("mean_abs_weight:Q", format=".4f", title="Mean Abs Weight"),
             ],
         )
-        .properties(width=400, height=300, title="By Time")
+        .properties(width=400, height=300, title="By Aggregation")
     )
 
-    return chart_variable, chart_time
+    return chart_variable, chart_agg
 
 
 def plot_box_assignments(model_state: xr.Dataset) -> alt.Chart:

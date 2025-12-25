@@ -78,7 +78,7 @@ def render_training_data_page():
 
         # Form submit button
         load_button = st.form_submit_button(
-            "Load Dataset", type="primary", use_container_width=True, disabled=len(selected_members) == 0
+            "Load Dataset", type="primary", width="stretch", disabled=len(selected_members) == 0
         )
 
     # Create DatasetEnsemble only when form is submitted
