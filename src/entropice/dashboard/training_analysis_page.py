@@ -4,6 +4,7 @@ import streamlit as st
 
 from entropice.dashboard.plots.hyperparameter_analysis import (
     render_binned_parameter_space,
+    render_confusion_matrix_map,
     render_espa_binned_parameter_space,
     render_multi_metric_comparison,
     render_parameter_correlation,
@@ -125,6 +126,13 @@ def render_training_analysis_page():
     st.header("📊 Performance Overview")
 
     render_performance_summary(results, refit_metric)
+
+    st.divider()
+
+    # Confusion Matrix Map Section
+    st.header("🗺️ Prediction Results Map")
+
+    render_confusion_matrix_map(selected_result.path, settings)
 
     st.divider()
 
