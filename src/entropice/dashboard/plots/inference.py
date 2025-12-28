@@ -108,7 +108,7 @@ def render_class_distribution_histogram(predictions_gdf: gpd.GeoDataFrame, task:
         xaxis={"tickangle": -45 if len(categories) > 3 else 0},
     )
 
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Show percentages in a table
     with st.expander("📋 Detailed Class Distribution", expanded=False):
@@ -119,7 +119,7 @@ def render_class_distribution_histogram(predictions_gdf: gpd.GeoDataFrame, task:
                 "Percentage": (class_counts.to_numpy() / len(predictions_gdf) * 100).round(2),
             }
         )
-        st.dataframe(distribution_df, hide_index=True, use_container_width=True)
+        st.dataframe(distribution_df, hide_index=True, width="stretch")
 
 
 def render_spatial_distribution_stats(predictions_gdf: gpd.GeoDataFrame):
@@ -394,7 +394,7 @@ def render_class_comparison(predictions_gdf: gpd.GeoDataFrame, task: str):
             showlegend=True,
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     with col2:
         st.markdown("**Cumulative Distribution")
@@ -426,4 +426,4 @@ def render_class_comparison(predictions_gdf: gpd.GeoDataFrame, task: str):
             yaxis={"range": [0, 105]},
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")

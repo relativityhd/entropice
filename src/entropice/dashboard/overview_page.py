@@ -284,7 +284,7 @@ def render_sample_count_overview(cache: DatasetAnalysisCache):
             fig.update_traces(text=pivot_df.values, texttemplate="%{text:,}", textfont_size=10)
 
             fig.update_layout(height=400)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
     with tab2:
         st.markdown("### Sample Counts Bar Chart")
@@ -311,7 +311,7 @@ def render_sample_count_overview(cache: DatasetAnalysisCache):
         # Update facet labels to be cleaner
         fig.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
         fig.update_xaxes(tickangle=-45)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     with tab3:
         st.markdown("### Detailed Sample Counts")
@@ -325,7 +325,7 @@ def render_sample_count_overview(cache: DatasetAnalysisCache):
         for col in ["Samples (Coverage)", "Samples (Labels)", "Samples (Both)"]:
             display_df[col] = display_df[col].apply(lambda x: f"{x:,}")
 
-        st.dataframe(display_df, hide_index=True, use_container_width=True)
+        st.dataframe(display_df, hide_index=True, width="stretch")
 
 
 def render_feature_count_comparison(cache: DatasetAnalysisCache):
@@ -363,7 +363,7 @@ def render_feature_count_comparison(cache: DatasetAnalysisCache):
         )
 
         fig.update_layout(height=500, xaxis_tickangle=-45)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # Add secondary metrics
         col1, col2 = st.columns(2)
@@ -384,7 +384,7 @@ def render_feature_count_comparison(cache: DatasetAnalysisCache):
             )
             fig_cells.update_traces(texttemplate="%{text:,}", textposition="outside")
             fig_cells.update_layout(xaxis_tickangle=-45, showlegend=False)
-            st.plotly_chart(fig_cells, use_container_width=True)
+            st.plotly_chart(fig_cells, width="stretch")
 
         with col2:
             fig_samples = px.bar(
@@ -399,7 +399,7 @@ def render_feature_count_comparison(cache: DatasetAnalysisCache):
             )
             fig_samples.update_traces(texttemplate="%{text:,}", textposition="outside")
             fig_samples.update_layout(xaxis_tickangle=-45, showlegend=False)
-            st.plotly_chart(fig_samples, use_container_width=True)
+            st.plotly_chart(fig_samples, width="stretch")
 
     with comp_tab2:
         st.markdown("#### Feature Breakdown by Data Source")
@@ -435,7 +435,7 @@ def render_feature_count_comparison(cache: DatasetAnalysisCache):
                         )
                         fig.update_traces(textposition="inside", textinfo="percent")
                         fig.update_layout(showlegend=True, height=350)
-                        st.plotly_chart(fig, use_container_width=True)
+                        st.plotly_chart(fig, width="stretch")
 
     with comp_tab3:
         st.markdown("#### Detailed Feature Count Comparison")
@@ -452,7 +452,7 @@ def render_feature_count_comparison(cache: DatasetAnalysisCache):
         # Format boolean as Yes/No
         display_df["AlphaEarth"] = display_df["AlphaEarth"].apply(lambda x: "✓" if x else "✗")
 
-        st.dataframe(display_df, hide_index=True, use_container_width=True)
+        st.dataframe(display_df, hide_index=True, width="stretch")
 
 
 @st.fragment
@@ -581,10 +581,10 @@ def render_feature_count_explorer(cache: DatasetAnalysisCache):
             color_discrete_sequence=source_colors,
         )
         fig.update_traces(textposition="inside", textinfo="percent+label")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # Show detailed table
-        st.dataframe(breakdown_df, hide_index=True, use_container_width=True)
+        st.dataframe(breakdown_df, hide_index=True, width="stretch")
 
         # Detailed member information
         with st.expander("📦 Detailed Source Information", expanded=False):
