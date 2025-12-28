@@ -145,7 +145,7 @@ Prefer GPU-accelerated operations:
 - **DARTS v2**: RTS labels (year, area, count, density)
 - **ERA5**: Climate data (40-year history, Arctic-aligned years)
 - **ArcticDEM**: 32m resolution terrain (slope, aspect, indices)
-- **AlphaEarth**: 256-dimensional satellite embeddings
+- **AlphaEarth**: 64-dimensional satellite embeddings
 - **Watermask**: Ocean exclusion layer
 
 ## Model Support

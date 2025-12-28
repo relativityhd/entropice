@@ -33,7 +33,7 @@ This will set up the complete environment including RAPIDS, PyTorch, and all geo
 - `grids.py`: H3/HEALPix spatial grid systems
 - `darts.py`, `era5.py`, `arcticdem.py`, `alphaearth.py`: Data source processors
 - `dataset.py`: Dataset assembly and feature engineering
-- `training.py`: Model training with eSPA/SPARTAn
+- `training.py`: Model training with eSPA, XGBoost, Random Forest, KNN
 - `inference.py`: Prediction generation
 
 ## Coding Standards

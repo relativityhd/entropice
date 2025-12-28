@@ -69,7 +69,7 @@ The pipeline follows a sequential processing approach where each stage produces 
 
 **AlphaEarth Embeddings (`alphaearth.py`)**
 
-- Extracts 256-dimensional satellite image embeddings via Google Earth Engine
+- Extracts 64-dimensional satellite image embeddings via Google Earth Engine
 - Uses foundation models to capture visual patterns
 - Partitions large grids using KMeans clustering
 - Temporal sampling across multiple years
