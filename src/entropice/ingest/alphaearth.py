@@ -22,8 +22,9 @@ import xdggs
 from rich import pretty, print, traceback
 from rich.progress import track
 
-from entropice import codecs, grids
-from entropice.paths import get_annual_embeddings_file, get_embeddings_store
+from entropice.spatial import grids
+from entropice.utils import codecs
+from entropice.utils.paths import get_annual_embeddings_file, get_embeddings_store
 
 # Filter out the GeoDataFrame.swapaxes deprecation warning
 warnings.filterwarnings("ignore", message=".*GeoDataFrame.swapaxes.*", category=FutureWarning)

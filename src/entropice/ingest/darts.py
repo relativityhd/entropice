@@ -15,8 +15,8 @@ from rich import pretty, print, traceback
 from rich.progress import track
 from stopuhr import stopwatch
 
-from entropice import grids
-from entropice.paths import darts_ml_training_labels_repo, dartsl2_cov_file, dartsl2_file, get_darts_rts_file
+from entropice.spatial import grids
+from entropice.utils.paths import darts_ml_training_labels_repo, dartsl2_cov_file, dartsl2_file, get_darts_rts_file
 
 traceback.install()
 pretty.install()

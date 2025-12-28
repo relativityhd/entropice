@@ -12,7 +12,7 @@ import toml
 import xarray as xr
 from rich import print
 
-from entropice.paths import RESULTS_DIR
+from entropice.utils.paths import RESULTS_DIR
 
 
 def fix_xgboost_model_state(results_dir: Path) -> bool:

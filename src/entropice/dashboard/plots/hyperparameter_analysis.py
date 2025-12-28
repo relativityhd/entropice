@@ -13,7 +13,7 @@ import streamlit as st
 from shapely.geometry import shape
 
 from entropice.dashboard.plots.colors import get_cmap, get_palette
-from entropice.dataset import DatasetEnsemble
+from entropice.ml.dataset import DatasetEnsemble
 
 
 def render_performance_summary(results: pd.DataFrame, refit_metric: str):

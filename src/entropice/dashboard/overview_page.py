@@ -10,7 +10,7 @@ import streamlit as st
 
 from entropice.dashboard.plots.colors import get_palette
 from entropice.dashboard.utils.data import load_all_training_results
-from entropice.dataset import DatasetEnsemble
+from entropice.ml.dataset import DatasetEnsemble
 
 
 # Type definitions for dataset statistics

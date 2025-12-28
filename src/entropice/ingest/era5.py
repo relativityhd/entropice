@@ -96,10 +96,11 @@ from rasterio.features import shapes
 from rich import pretty, print, traceback
 from stopuhr import stopwatch
 
-from entropice import codecs, grids, watermask
-from entropice.aggregators import _Aggregations, aggregate_raster_into_grid
-from entropice.paths import FIGURES_DIR, get_era5_stores
-from entropice.xvec import to_xvec
+from entropice.spatial import grids, watermask
+from entropice.spatial.aggregators import _Aggregations, aggregate_raster_into_grid
+from entropice.spatial.xvec import to_xvec
+from entropice.utils import codecs
+from entropice.utils.paths import FIGURES_DIR, get_era5_stores
 
 traceback.install(show_locals=True, suppress=[cyclopts, xr, pd, cProfile])
 pretty.install()

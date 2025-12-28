@@ -11,7 +11,7 @@ from rich import pretty, traceback
 from sklearn import set_config
 from xgboost.sklearn import XGBClassifier
 
-from entropice.dataset import DatasetEnsemble
+from entropice.ml.dataset import DatasetEnsemble
 
 traceback.install()
 pretty.install()

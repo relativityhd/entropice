@@ -11,8 +11,8 @@ import toml
 import xarray as xr
 from shapely.geometry import shape
 
-import entropice.paths
-from entropice.dataset import CategoricalTrainingDataset, DatasetEnsemble
+import entropice.utils.paths
+from entropice.ml.dataset import CategoricalTrainingDataset, DatasetEnsemble
 
 
 @dataclass
@@ -89,7 +89,7 @@ def _fix_hex_geometry(geom):
 @st.cache_data
 def load_all_training_results() -> list[TrainingResult]:
     """Load all training results from the results directory."""
-    results_dir = entropice.paths.RESULTS_DIR
+    results_dir = entropice.utils.paths.RESULTS_DIR
     training_results: list[TrainingResult] = []
     for result_path in results_dir.iterdir():
         if not result_path.is_dir():
@@ -402,11 +402,11 @@ def extract_era5_features(
             )
             era5_features_array = era5_features_array.set_index(feature=["variable", "season", "year", "agg"]).unstack(
                 "feature"
-            )  # noqa: PD010
+            )
         else:
             era5_features_array = era5_features_array.set_index(feature=["variable", "season", "year"]).unstack(
                 "feature"
-            )  # noqa: PD010
+            )
     else:
         # For yearly: keep as variable, time, (agg)
         era5_features_array = era5_features_array.assign_coords(

@@ -31,7 +31,7 @@ from rich import pretty, traceback
 from sklearn import set_config
 from sklearn.model_selection import train_test_split
 
-import entropice.paths
+import entropice.utils.paths
 
 traceback.install()
 pretty.install()
@@ -200,12 +200,12 @@ class DatasetEnsemble:
 
     def _read_member(self, member: L2Dataset, targets: gpd.GeoDataFrame, lazy: bool = False) -> xr.Dataset:
         if member == "AlphaEarth":
-            store = entropice.paths.get_embeddings_store(grid=self.grid, level=self.level)
+            store = entropice.utils.paths.get_embeddings_store(grid=self.grid, level=self.level)
         elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
             era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-            store = entropice.paths.get_era5_stores(era5_agg, grid=self.grid, level=self.level)
+            store = entropice.utils.paths.get_era5_stores(era5_agg, grid=self.grid, level=self.level)
         elif member == "ArcticDEM":
-            store = entropice.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
+            store = entropice.utils.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
         else:
             raise NotImplementedError(f"Member {member} not implemented.")
 
@@ -244,9 +244,9 @@ class DatasetEnsemble:
 
     def _read_target(self) -> gpd.GeoDataFrame:
         if self.target == "darts_rts":
-            target_store = entropice.paths.get_darts_rts_file(grid=self.grid, level=self.level)
+            target_store = entropice.utils.paths.get_darts_rts_file(grid=self.grid, level=self.level)
         elif self.target == "darts_mllabels":
-            target_store = entropice.paths.get_darts_rts_file(grid=self.grid, level=self.level, labels=True)
+            target_store = entropice.utils.paths.get_darts_rts_file(grid=self.grid, level=self.level, labels=True)
         else:
             raise NotImplementedError(f"Target {self.target} not implemented.")
         targets = gpd.read_parquet(target_store)
@@ -343,7 +343,7 @@ class DatasetEnsemble:
     @lru_cache(maxsize=1)
     def create(self, filter_target_col: str | None = None, cache_mode: Literal["n", "o", "r"] = "r") -> pd.DataFrame:
         # n: no cache, o: overwrite cache, r: read cache if exists
-        cache_file = entropice.paths.get_dataset_cache(self.id(), subset=filter_target_col)
+        cache_file = entropice.utils.paths.get_dataset_cache(self.id(), subset=filter_target_col)
         if cache_mode == "r" and cache_file.exists():
             dataset = gpd.read_parquet(cache_file)
             print(
@@ -393,7 +393,7 @@ class DatasetEnsemble:
 
         for i in range(0, len(targets), batch_size):
             # n: no cache, o: overwrite cache, r: read cache if exists
-            cache_file = entropice.paths.get_dataset_cache(
+            cache_file = entropice.utils.paths.get_dataset_cache(
                 self.id(), subset=filter_target_col, batch=(i, i + batch_size)
             )
             if cache_mode == "r" and cache_file.exists():

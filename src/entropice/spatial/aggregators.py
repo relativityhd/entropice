@@ -32,7 +32,7 @@ from shapely.geometry import LineString, Polygon
 from stopuhr import stopwatch
 from xdggs.healpix import HealpixInfo
 
-from entropice import grids
+from entropice.spatial import grids
 
 
 @dataclass(frozen=True)

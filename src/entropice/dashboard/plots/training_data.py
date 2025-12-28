@@ -8,7 +8,7 @@ import streamlit as st
 from shapely.geometry import shape
 
 from entropice.dashboard.plots.colors import get_palette
-from entropice.dataset import CategoricalTrainingDataset
+from entropice.ml.dataset import CategoricalTrainingDataset
 
 
 def render_all_distribution_histograms(train_data_dict: dict[str, CategoricalTrainingDataset]):

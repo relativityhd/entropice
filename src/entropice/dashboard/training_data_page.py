@@ -2,7 +2,6 @@
 
 import streamlit as st
 
-from entropice import grids
 from entropice.dashboard.plots.source_data import (
     render_alphaearth_map,
     render_alphaearth_overview,
@@ -17,7 +16,8 @@ from entropice.dashboard.plots.source_data import (
 )
 from entropice.dashboard.plots.training_data import render_all_distribution_histograms, render_spatial_map
 from entropice.dashboard.utils.data import load_all_training_data, load_source_data
-from entropice.dataset import DatasetEnsemble
+from entropice.ml.dataset import DatasetEnsemble
+from entropice.spatial import grids
 
 
 def render_training_data_page():

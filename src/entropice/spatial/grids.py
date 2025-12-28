@@ -25,7 +25,7 @@ from shapely.ops import transform
 from stopuhr import stopwatch
 from xdggs.healpix import HealpixInfo
 
-from entropice.paths import get_grid_file, get_grid_viz_file, watermask_file
+from entropice.utils.paths import get_grid_file, get_grid_viz_file, watermask_file
 
 traceback.install()
 pretty.install()

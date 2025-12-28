@@ -20,9 +20,9 @@ from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
 from xgboost.sklearn import XGBClassifier
 
-from entropice.dataset import DatasetEnsemble
-from entropice.inference import predict_proba
-from entropice.paths import get_cv_results_dir
+from entropice.ml.dataset import DatasetEnsemble
+from entropice.ml.inference import predict_proba
+from entropice.utils.paths import get_cv_results_dir
 
 traceback.install()
 pretty.install()

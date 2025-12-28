@@ -3,7 +3,7 @@
 import duckdb
 import geopandas as gpd
 
-from entropice.paths import watermask_file
+from entropice.utils.paths import watermask_file
 
 
 def open():
