@@ -1,16 +1,8 @@
-"""Model State page for the Entropice dashboard."""
+"""Model State page: Visualization of model internal state and feature importance."""
 
 import streamlit as st
 import xarray as xr
-from entropice.dashboard.utils.data import (
-    extract_arcticdem_features,
-    extract_common_features,
-    extract_embedding_features,
-    extract_era5_features,
-    get_members_from_settings,
-    load_all_training_results,
-)
-from entropice.dashboard.utils.training import load_model_state
+from stopuhr import stopwatch
 
 from entropice.dashboard.plots.model_state import (
     plot_arcticdem_heatmap,
@@ -26,46 +18,64 @@ from entropice.dashboard.plots.model_state import (
     plot_top_features,
 )
 from entropice.dashboard.utils.colors import generate_unified_colormap
+from entropice.dashboard.utils.loaders import TrainingResult, load_all_training_results
+from entropice.dashboard.utils.unsembler import (
+    extract_arcticdem_features,
+    extract_common_features,
+    extract_embedding_features,
+    extract_era5_features,
+)
+from entropice.utils.types import L2SourceDataset
 
 
-def render_model_state_page():
-    """Render the Model State page of the dashboard."""
-    st.title("Model State")
-    st.markdown("Comprehensive visualization of the best model's internal state and feature importance")
+def get_members_from_settings(settings) -> list[L2SourceDataset]:
+    """Extract dataset members from training settings.
 
-    # Load available training results
-    training_results = load_all_training_results()
+    Args:
+        settings: TrainingSettings object containing dataset configuration.
 
-    if not training_results:
-        st.error("No training results found. Please run a training search first.")
-        return
+    Returns:
+        List of L2SourceDataset members used in training.
 
-    # Sidebar: Training run selection
-    with st.sidebar:
-        st.header("Select Training Run")
+    """
+    return settings.members
 
-        # Result selection with model-first naming
-        result_options = {tr.get_display_name("model_first"): tr for tr in training_results}
-        selected_name = st.selectbox(
-            "Training Run",
-            options=list(result_options.keys()),
-            help="Choose a training result to visualize model state",
-        )
-        selected_result = result_options[selected_name]
 
-        st.divider()
+@st.fragment
+def render_sidebar_selection(training_results: list[TrainingResult]) -> TrainingResult:
+    """Render sidebar for training run selection.
 
-    # Get the model type from settings
-    model_type = selected_result.settings.get("model", "espa")
+    Args:
+        training_results: List of available TrainingResult objects.
 
-    # Load model state
-    with st.spinner("Loading model state..."):
-        model_state = load_model_state(selected_result)
-        if model_state is None:
-            st.error("Could not load model state for this result.")
-            return
+    Returns:
+        Selected TrainingResult object.
 
-    # Display basic model state info
+    """
+    st.header("Select Training Run")
+
+    # Result selection with task-first naming
+    result_options = {tr.display_info.get_display_name("task_first"): tr for tr in training_results}
+    selected_name = st.selectbox(
+        "Training Run",
+        options=list(result_options.keys()),
+        index=0,
+        help="Choose a training result to visualize model state",
+        key="model_state_training_run_select",
+    )
+    selected_result = result_options[selected_name]
+
+    return selected_result
+
+
+def render_model_info(model_state: xr.Dataset, model_type: str):
+    """Render basic model state information.
+
+    Args:
+        model_state: Xarray dataset containing model state.
+        model_type: Type of model (espa, xgboost, rf, knn).
+
+    """
     with st.expander("Model State Information", expanded=False):
         st.write(f"**Model Type:** {model_type.upper()}")
         st.write(f"**Variables:** {list(model_state.data_vars)}")
@@ -73,15 +83,23 @@ def render_model_state_page():
         st.write(f"**Coordinates:** {list(model_state.coords)}")
         st.write(f"**Attributes:** {dict(model_state.attrs)}")
 
-    # Display dataset members summary
-    st.header("📊 Training Data Summary")
-    members = get_members_from_settings(selected_result.settings)
 
-    st.markdown(f"""
+def render_training_data_summary(members: list[L2SourceDataset]):
+    """Render summary of training data sources.
+
+    Args:
+        members: List of dataset members used in training.
+
+    """
+    st.header("📊 Training Data Summary")
+
+    st.markdown(
+        f"""
     **Dataset Members Used in Training:** {len(members)}
 
     The following data sources were used to train this model:
-    """)
+    """
+    )
 
     # Create a nice display of members with emojis
     member_display = {
@@ -98,6 +116,52 @@ def render_model_state_page():
             display_name = member_display.get(member, f"📁 {member}")
             st.info(display_name)
 
+
+def render_model_state_page():
+    """Render the Model State page of the dashboard."""
+    st.title("🔬 Model State")
+    st.markdown(
+        """
+        Comprehensive visualization of the best model's internal state and feature importance.
+        Select a training run from the sidebar to explore model parameters, feature weights,
+        and data source contributions.
+        """
+    )
+
+    # Load available training results
+    training_results = load_all_training_results()
+
+    if not training_results:
+        st.warning("No training results found. Please run some training experiments first.")
+        st.info("Run training using: `pixi run python -m entropice.ml.training`")
+        return
+
+    st.success(f"Found **{len(training_results)}** training result(s)")
+
+    st.divider()
+
+    # Sidebar: Training run selection
+    with st.sidebar:
+        selected_result = render_sidebar_selection(training_results)
+
+    # Get the model type from settings
+    model_type = selected_result.settings.model
+
+    # Load model state
+    with st.spinner("Loading model state..."):
+        model_state = selected_result.load_model_state()
+        if model_state is None:
+            st.error("Could not load model state for this result.")
+            st.info("The model state file (best_estimator_state.nc) may be missing from the training results.")
+            return
+
+    # Display basic model state info
+    render_model_info(model_state, model_type)
+
+    # Display dataset members summary
+    members = get_members_from_settings(selected_result.settings)
+    render_training_data_summary(members)
+
     st.divider()
 
     # Render model-specific visualizations
@@ -112,9 +176,18 @@ def render_model_state_page():
     else:
         st.warning(f"Visualization for model type '{model_type}' is not yet implemented.")
 
+    st.balloons()
+    stopwatch.summary()
 
-def render_espa_model_state(model_state: xr.Dataset, selected_result):
-    """Render visualizations for ESPA model."""
+
+def render_espa_model_state(model_state: xr.Dataset, selected_result: TrainingResult):
+    """Render visualizations for ESPA model.
+
+    Args:
+        model_state: Xarray dataset containing ESPA model state.
+        selected_result: TrainingResult object containing training configuration.
+
+    """
     # Scale feature weights by number of features
     n_features = model_state.sizes["feature"]
     model_state["feature_weights"] *= n_features
@@ -143,8 +216,9 @@ def render_espa_model_state(model_state: xr.Dataset, selected_result):
 
     common_feature_array = extract_common_features(model_state)
 
-    # Generate unified colormaps
-    _, _, altair_colors = generate_unified_colormap(selected_result.settings)
+    # Generate unified colormaps (convert dataclass to dict)
+    settings_dict = {"task": selected_result.settings.task, "classes": selected_result.settings.classes}
+    _, _, altair_colors = generate_unified_colormap(settings_dict)
 
     # Feature importance section
     st.header("Feature Importance")
@@ -255,8 +329,14 @@ def render_espa_model_state(model_state: xr.Dataset, selected_result):
         render_common_features(common_feature_array)
 
 
-def render_xgboost_model_state(model_state: xr.Dataset, selected_result):
-    """Render visualizations for XGBoost model."""
+def render_xgboost_model_state(model_state: xr.Dataset, selected_result: TrainingResult):
+    """Render visualizations for XGBoost model.
+
+    Args:
+        model_state: Xarray dataset containing XGBoost model state.
+        selected_result: TrainingResult object containing training configuration.
+
+    """
     from entropice.dashboard.plots.model_state import (
         plot_xgboost_feature_importance,
         plot_xgboost_importance_comparison,
@@ -382,8 +462,14 @@ def render_xgboost_model_state(model_state: xr.Dataset, selected_result):
         render_common_features(common_feature_array)
 
 
-def render_rf_model_state(model_state: xr.Dataset, selected_result):
-    """Render visualizations for Random Forest model."""
+def render_rf_model_state(model_state: xr.Dataset, selected_result: TrainingResult):
+    """Render visualizations for Random Forest model.
+
+    Args:
+        model_state: Xarray dataset containing Random Forest model state.
+        selected_result: TrainingResult object containing training configuration.
+
+    """
     from entropice.dashboard.plots.model_state import plot_rf_feature_importance
 
     st.header("🌳 Random Forest Model Analysis")
@@ -529,8 +615,14 @@ def render_rf_model_state(model_state: xr.Dataset, selected_result):
         render_common_features(common_feature_array)
 
 
-def render_knn_model_state(model_state: xr.Dataset, selected_result):
-    """Render visualizations for KNN model."""
+def render_knn_model_state(model_state: xr.Dataset, selected_result: TrainingResult):
+    """Render visualizations for KNN model.
+
+    Args:
+        model_state: Xarray dataset containing KNN model state.
+        selected_result: TrainingResult object containing training configuration.
+
+    """
     st.header("🔍 K-Nearest Neighbors Model Analysis")
     st.markdown(
         """
@@ -568,8 +660,13 @@ def render_knn_model_state(model_state: xr.Dataset, selected_result):
 
 
 # Helper functions for embedding/era5/common features
-def render_embedding_features(embedding_feature_array):
-    """Render embedding feature visualizations."""
+def render_embedding_features(embedding_feature_array: xr.DataArray):
+    """Render embedding feature visualizations.
+
+    Args:
+        embedding_feature_array: DataArray containing AlphaEarth embedding feature weights.
+
+    """
     with st.container(border=True):
         st.header("🛰️ Embedding Feature Analysis")
         st.markdown(
@@ -619,7 +716,7 @@ def render_embedding_features(embedding_feature_array):
             st.dataframe(top_emb, width="stretch")
 
 
-def render_era5_features(era5_feature_array, temporal_group: str = ""):
+def render_era5_features(era5_feature_array: xr.DataArray, temporal_group: str = ""):
     """Render ERA5 feature visualizations.
 
     Args:
@@ -631,9 +728,10 @@ def render_era5_features(era5_feature_array, temporal_group: str = ""):
 
     with st.container(border=True):
         st.header(f"⛅ ERA5 Feature Analysis{group_suffix}")
+        temporal_suffix = f" for {temporal_group.lower()} aggregation" if temporal_group else ""
         st.markdown(
             f"""
-            Analysis of ERA5 climate features{" for " + temporal_group.lower() + " aggregation" if temporal_group else ""} showing which variables and time periods
+            Analysis of ERA5 climate features{temporal_suffix} showing which variables and time periods
             are most important for the model predictions.
             """
         )
@@ -709,8 +807,13 @@ def render_era5_features(era5_feature_array, temporal_group: str = ""):
             st.dataframe(top_era5, width="stretch")
 
 
-def render_arcticdem_features(arcticdem_feature_array):
-    """Render ArcticDEM feature visualizations."""
+def render_arcticdem_features(arcticdem_feature_array: xr.DataArray):
+    """Render ArcticDEM feature visualizations.
+
+    Args:
+        arcticdem_feature_array: DataArray containing ArcticDEM feature weights.
+
+    """
     with st.container(border=True):
         st.header("🏔️ ArcticDEM Feature Analysis")
         st.markdown(
@@ -758,8 +861,13 @@ def render_arcticdem_features(arcticdem_feature_array):
             st.dataframe(top_arcticdem, width="stretch")
 
 
-def render_common_features(common_feature_array):
-    """Render common feature visualizations."""
+def render_common_features(common_feature_array: xr.DataArray):
+    """Render common feature visualizations.
+
+    Args:
+        common_feature_array: DataArray containing common feature weights.
+
+    """
     with st.container(border=True):
         st.header("🗺️ Common Feature Analysis")
         st.markdown(

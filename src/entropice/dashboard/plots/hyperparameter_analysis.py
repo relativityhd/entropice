@@ -143,8 +143,8 @@ def render_parameter_distributions(results: pd.DataFrame, settings: dict | None 
 
     # Extract scale information from settings if available
     param_scales = {}
-    if settings and "param_grid" in settings:
-        param_grid = settings["param_grid"]
+    if settings and hasattr(settings, "param_grid"):
+        param_grid = settings.param_grid
         for param_name, param_config in param_grid.items():
             if isinstance(param_config, dict) and "distribution" in param_config:
                 # loguniform distribution indicates log scale
@@ -1181,10 +1181,10 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
     preds_gdf = gpd.read_parquet(preds_file)
 
     # Get task and target information from settings
-    task = settings.get("task", "binary")
-    target = settings.get("target", "darts_rts")
-    grid = settings.get("grid", "hex")
-    level = settings.get("level", 3)
+    task = settings.task
+    target = settings.target
+    grid = settings.grid
+    level = settings.level
 
     # Create dataset ensemble to get true labels
     # We need to load the target data to get true labels

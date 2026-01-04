@@ -658,5 +658,4 @@ def render_overview_page():
     render_dataset_analysis()
 
     st.balloons()
-
     stopwatch.summary()

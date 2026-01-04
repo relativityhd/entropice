@@ -147,10 +147,11 @@ def load_all_training_data(
         Dictionary with keys 'binary', 'count', 'density' and CategoricalTrainingDataset values.
 
     """
+    dataset = e.create(filter_target_col=e.covcol)
     return {
-        "binary": e.create_cat_training_dataset("binary", device="cpu"),
-        "count": e.create_cat_training_dataset("count", device="cpu"),
-        "density": e.create_cat_training_dataset("density", device="cpu"),
+        "binary": e._cat_and_split(dataset, "binary", device="cpu"),
+        "count": e._cat_and_split(dataset, "count", device="cpu"),
+        "density": e._cat_and_split(dataset, "density", device="cpu"),
     }
 
 

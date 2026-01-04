@@ -8,7 +8,7 @@ import streamlit as st
 from shapely.geometry import shape
 
 from entropice.dashboard.utils.colors import get_palette
-from entropice.dashboard.utils.data import TrainingResult
+from entropice.dashboard.utils.loaders import TrainingResult
 
 
 def _fix_hex_geometry(geom):
@@ -197,8 +197,8 @@ def render_inference_map(result: TrainingResult):
     preds_gdf = gpd.read_parquet(result.path / "predicted_probabilities.parquet")
 
     # Get settings
-    task = result.settings.get("task", "binary")
-    grid = result.settings.get("grid", "hex")
+    task = result.settings.task
+    grid = result.settings.grid
 
     # Create controls in columns
     col1, col2, col3 = st.columns([2, 2, 1])
