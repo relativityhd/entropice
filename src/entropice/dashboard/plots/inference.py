@@ -5,21 +5,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
-from shapely.geometry import shape
 
 from entropice.dashboard.utils.colors import get_palette
+from entropice.dashboard.utils.geometry import fix_hex_geometry
 from entropice.dashboard.utils.loaders import TrainingResult
-
-
-def _fix_hex_geometry(geom):
-    """Fix hexagon geometry crossing the antimeridian."""
-    import antimeridian
-
-    try:
-        return shape(antimeridian.fix_shape(geom))
-    except ValueError as e:
-        st.error(f"Error fixing geometry: {e}")
-        return geom
 
 
 def render_inference_statistics(predictions_gdf: gpd.GeoDataFrame, task: str):
@@ -249,7 +238,7 @@ def render_inference_map(result: TrainingResult):
 
     # Fix antimeridian issues for hex grids
     if grid == "hex":
-        display_gdf_wgs84["geometry"] = display_gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+        display_gdf_wgs84["geometry"] = display_gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
     # Assign colors based on predicted class
     colors_palette = get_palette(task, len(all_classes))

@@ -3,16 +3,15 @@
 from pathlib import Path
 
 import altair as alt
-import antimeridian
 import geopandas as gpd
 import matplotlib.colors as mcolors
 import numpy as np
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
-from shapely.geometry import shape
 
 from entropice.dashboard.utils.colors import get_cmap, get_palette
+from entropice.dashboard.utils.geometry import fix_hex_geometry
 from entropice.ml.dataset import DatasetEnsemble
 
 
@@ -1152,15 +1151,6 @@ def render_top_configurations(results: pd.DataFrame, metric: str, top_n: int = 1
     st.dataframe(display_df, hide_index=True, width="stretch")
 
 
-def _fix_hex_geometry(geom):
-    """Fix hexagon geometry crossing the antimeridian."""
-    try:
-        return shape(antimeridian.fix_shape(geom))
-    except ValueError as e:
-        st.error(f"Error fixing geometry: {e}")
-        return geom
-
-
 @st.fragment
 def render_confusion_matrix_map(result_path: Path, settings: dict):
     """Render 3D pydeck map showing confusion matrix results (TP, FP, TN, FN).
@@ -1288,7 +1278,7 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
 
     # Fix antimeridian issues for hex grids
     if grid == "hex":
-        display_gdf_wgs84["geometry"] = display_gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+        display_gdf_wgs84["geometry"] = display_gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
     # Assign colors based on confusion category
     if task == "binary":

@@ -5,9 +5,9 @@ import pandas as pd
 import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
-from shapely.geometry import shape
 
 from entropice.dashboard.utils.colors import get_palette
+from entropice.dashboard.utils.geometry import fix_hex_geometry
 from entropice.ml.dataset import CategoricalTrainingDataset
 
 
@@ -105,17 +105,6 @@ def render_all_distribution_histograms(
             st.caption(f"Total: {total:,} | Train: {train_pct:.1f}% | Test: {test_pct:.1f}%")
 
 
-def _fix_hex_geometry(geom):
-    """Fix hexagon geometry crossing the antimeridian."""
-    import antimeridian
-
-    try:
-        return shape(antimeridian.fix_shape(geom))
-    except ValueError as e:
-        st.error(f"Error fixing geometry: {e}")
-        return geom
-
-
 def _assign_colors_by_mode(gdf, color_mode, dataset, selected_task):
     """Assign colors to geodataframe based on the selected color mode.
 
@@ -204,7 +193,7 @@ def render_spatial_map(train_data_dict: dict[str, CategoricalTrainingDataset]):
     gdf: gpd.GeoDataFrame = dataset.dataset.copy()  # type: ignore[assignment]
 
     # Fix antimeridian issues
-    gdf["geometry"] = gdf["geometry"].apply(_fix_hex_geometry)
+    gdf["geometry"] = gdf["geometry"].apply(fix_hex_geometry)
 
     # Add binned labels and split information from current dataset
     gdf["target_class"] = dataset.y.binned.to_numpy()

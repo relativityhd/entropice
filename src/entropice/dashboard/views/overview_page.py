@@ -4,10 +4,18 @@ from datetime import datetime
 from typing import cast
 
 import pandas as pd
-import plotly.express as px
 import streamlit as st
 from stopuhr import stopwatch
 
+from entropice.dashboard.plots.overview import (
+    create_feature_breakdown_donut,
+    create_feature_count_stacked_bar,
+    create_feature_distribution_pie,
+    create_inference_cells_bar,
+    create_sample_count_bar_chart,
+    create_sample_count_heatmap,
+    create_total_samples_bar,
+)
 from entropice.dashboard.utils.colors import get_palette
 from entropice.dashboard.utils.loaders import load_all_training_results
 from entropice.dashboard.utils.stats import (
@@ -67,54 +75,20 @@ def render_sample_count_overview():
             # Get color palette for sample counts
             sample_colors = get_palette(f"sample_counts_{target}", n_colors=10)
 
-            fig = px.imshow(
-                pivot_df,
-                labels={
-                    "x": "Task",
-                    "y": "Grid Configuration",
-                    "color": "Sample Count",
-                },
-                x=pivot_df.columns,
-                y=pivot_df.index,
-                color_continuous_scale=sample_colors,
-                aspect="auto",
-                title=f"Target: {target}",
-            )
-
-            # Add text annotations
-            fig.update_traces(text=pivot_df.values, texttemplate="%{text:,}", textfont_size=10)
-
-            fig.update_layout(height=400)
+            # Create and display heatmap
+            fig = create_sample_count_heatmap(pivot_df, target, colorscale=sample_colors)
             st.plotly_chart(fig, width="stretch")
 
     with tab2:
         st.markdown("### Sample Counts Bar Chart")
         st.markdown("Showing counts of samples with coverage")
 
-        # Create a faceted bar chart showing both targets side by side
         # Get color palette for tasks
         n_tasks = sample_df["Task"].nunique()
         task_colors = get_palette("task_types", n_colors=n_tasks)
 
-        fig = px.bar(
-            sample_df,
-            x="Grid",
-            y="Samples (Coverage)",
-            color="Task",
-            facet_col="Target",
-            barmode="group",
-            title="Sample Counts by Grid Configuration and Target Dataset",
-            labels={
-                "Grid": "Grid Configuration",
-                "Samples (Coverage)": "Number of Samples",
-            },
-            color_discrete_sequence=task_colors,
-            height=500,
-        )
-
-        # Update facet labels to be cleaner
-        fig.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
-        fig.update_xaxes(tickangle=-45)
+        # Create and display bar chart
+        fig = create_sample_count_bar_chart(sample_df, task_colors=task_colors)
         st.plotly_chart(fig, width="stretch")
 
     with tab3:
@@ -153,65 +127,22 @@ def render_feature_count_comparison():
         n_sources = len(unique_sources)
         source_colors = get_palette("data_sources", n_colors=n_sources)
 
-        # Create stacked bar chart
-        fig = px.bar(
-            breakdown_df,
-            x="Grid",
-            y="Number of Features",
-            color="Data Source",
-            barmode="stack",
-            title="Total Features by Data Source Across Grid Configurations",
-            labels={
-                "Grid": "Grid Configuration",
-                "Number of Features": "Number of Features",
-            },
-            color_discrete_sequence=source_colors,
-            text_auto=False,
-        )
-
-        fig.update_layout(height=500, xaxis_tickangle=-45)
+        # Create and display stacked bar chart
+        fig = create_feature_count_stacked_bar(breakdown_df, source_colors=source_colors)
         st.plotly_chart(fig, width="stretch")
 
         # Add secondary metrics
         col1, col2 = st.columns(2)
-        with col1:
-            # Get color palette for grid configs
-            n_grids = len(comparison_df)
-            grid_colors = get_palette("grid_configs", n_colors=n_grids)
+        # Get color palette for grid configs
+        n_grids = len(comparison_df)
+        grid_colors = get_palette("grid_configs", n_colors=n_grids)
 
-            fig_cells = px.bar(
-                comparison_df,
-                x="Grid",
-                y="Inference Cells",
-                color="Grid",
-                title="Inference Cells by Grid Configuration",
-                labels={
-                    "Grid": "Grid Configuration",
-                    "Inference Cells": "Number of Cells",
-                },
-                color_discrete_sequence=grid_colors,
-                text="Inference Cells",
-            )
-            fig_cells.update_traces(texttemplate="%{text:,}", textposition="outside")
-            fig_cells.update_layout(xaxis_tickangle=-45, showlegend=False)
+        with col1:
+            fig_cells = create_inference_cells_bar(comparison_df, grid_colors=grid_colors)
             st.plotly_chart(fig_cells, width="stretch")
 
         with col2:
-            fig_samples = px.bar(
-                comparison_df,
-                x="Grid",
-                y="Total Samples",
-                color="Grid",
-                title="Total Samples by Grid Configuration",
-                labels={
-                    "Grid": "Grid Configuration",
-                    "Total Samples": "Number of Samples",
-                },
-                color_discrete_sequence=grid_colors,
-                text="Total Samples",
-            )
-            fig_samples.update_traces(texttemplate="%{text:,}", textposition="outside")
-            fig_samples.update_layout(xaxis_tickangle=-45, showlegend=False)
+            fig_samples = create_total_samples_bar(comparison_df, grid_colors=grid_colors)
             st.plotly_chart(fig_samples, width="stretch")
 
     with comp_tab2:
@@ -238,16 +169,7 @@ def render_feature_count_comparison():
                     grid_data = breakdown_df[breakdown_df["Grid"] == grid_config]
 
                     with cols[col_idx]:
-                        fig = px.pie(
-                            grid_data,
-                            names="Data Source",
-                            values="Number of Features",
-                            title=grid_config,
-                            hole=0.4,
-                            color_discrete_sequence=source_colors,
-                        )
-                        fig.update_traces(textposition="inside", textinfo="percent")
-                        fig.update_layout(showlegend=True, height=350)
+                        fig = create_feature_breakdown_donut(grid_data, grid_config, source_colors=source_colors)
                         st.plotly_chart(fig, width="stretch")
 
     with comp_tab3:
@@ -383,16 +305,8 @@ def render_feature_count_explorer():
         n_sources = len(breakdown_df)
         source_colors = get_palette("data_sources", n_colors=n_sources)
 
-        # Create pie chart
-        fig = px.pie(
-            breakdown_df,
-            names="Data Source",
-            values="Number of Features",
-            title="Feature Distribution by Data Source",
-            hole=0.4,
-            color_discrete_sequence=source_colors,
-        )
-        fig.update_traces(textposition="inside", textinfo="percent+label")
+        # Create and display pie chart
+        fig = create_feature_distribution_pie(breakdown_df, source_colors=source_colors)
         st.plotly_chart(fig, width="stretch")
 
         # Show detailed table

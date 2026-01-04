@@ -1,6 +1,5 @@
 """Plotting functions for source data visualizations (AlphaEarth, ArcticDEM, ERA5)."""
 
-import antimeridian
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -8,20 +7,11 @@ import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
 import xarray as xr
-from shapely.geometry import shape
 
 from entropice.dashboard.utils.colors import get_cmap
+from entropice.dashboard.utils.geometry import fix_hex_geometry
 
 # TODO: Rename "Aggregation" to "Pixel-to-cell Aggregation" to differantiate from temporal aggregations
-
-
-def _fix_hex_geometry(geom):
-    """Fix hexagon geometry crossing the antimeridian."""
-    try:
-        return shape(antimeridian.fix_shape(geom))
-    except ValueError as e:
-        st.error(f"Error fixing geometry: {e}")
-        return geom
 
 
 def render_alphaearth_overview(ds: xr.Dataset):
@@ -573,7 +563,7 @@ def render_alphaearth_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str):
 
     # Fix geometries after CRS conversion
     if grid == "hex":
-        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
     # Normalize values for color mapping
     values = gdf_wgs84["value"].to_numpy()
@@ -687,7 +677,7 @@ def render_arcticdem_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str):
 
     # Fix geometries after CRS conversion
     if grid == "hex":
-        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
     # Normalize values for color mapping
     values = gdf_wgs84["value"].values
@@ -816,7 +806,7 @@ def render_areas_map(grid_gdf: gpd.GeoDataFrame, grid: str):
 
     # Fix geometries after CRS conversion
     if grid == "hex":
-        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
     # Get values for the selected metric
     values = gdf_wgs84[area_metric].to_numpy()
@@ -975,7 +965,7 @@ def render_era5_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str, tempor
 
     # Fix geometries after CRS conversion
     if grid == "hex":
-        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(_fix_hex_geometry)
+        gdf_wgs84["geometry"] = gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
     # Normalize values for color mapping
     values = gdf_wgs84["value"].values
