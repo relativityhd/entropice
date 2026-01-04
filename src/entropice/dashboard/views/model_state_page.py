@@ -2,6 +2,15 @@
 
 import streamlit as st
 import xarray as xr
+from entropice.dashboard.utils.data import (
+    extract_arcticdem_features,
+    extract_common_features,
+    extract_embedding_features,
+    extract_era5_features,
+    get_members_from_settings,
+    load_all_training_results,
+)
+from entropice.dashboard.utils.training import load_model_state
 
 from entropice.dashboard.plots.model_state import (
     plot_arcticdem_heatmap,
@@ -17,15 +26,6 @@ from entropice.dashboard.plots.model_state import (
     plot_top_features,
 )
 from entropice.dashboard.utils.colors import generate_unified_colormap
-from entropice.dashboard.utils.data import (
-    extract_arcticdem_features,
-    extract_common_features,
-    extract_embedding_features,
-    extract_era5_features,
-    get_members_from_settings,
-    load_all_training_results,
-)
-from entropice.dashboard.utils.training import load_model_state
 
 
 def render_model_state_page():

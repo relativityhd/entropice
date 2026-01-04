@@ -1,6 +1,7 @@
 """Inference page: Visualization of model inference results across the study region."""
 
 import streamlit as st
+from entropice.dashboard.utils.data import load_all_training_results
 
 from entropice.dashboard.plots.inference import (
     render_class_comparison,
@@ -9,7 +10,6 @@ from entropice.dashboard.plots.inference import (
     render_inference_statistics,
     render_spatial_distribution_stats,
 )
-from entropice.dashboard.utils.data import load_all_training_results
 
 
 def render_inference_page():

@@ -5,7 +5,7 @@
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass
-from typing import Literal, cast, get_args
+from typing import Literal
 
 import geopandas as gpd
 import pandas as pd
@@ -17,7 +17,17 @@ import entropice.spatial.grids
 import entropice.utils.paths
 from entropice.dashboard.utils.loaders import TrainingResult
 from entropice.ml.dataset import DatasetEnsemble, bin_values, covcol, taskcol
-from entropice.utils.types import Grid, GridLevel, L2SourceDataset, TargetDataset, Task
+from entropice.utils.types import (
+    Grid,
+    GridLevel,
+    L2SourceDataset,
+    TargetDataset,
+    Task,
+    all_l2_source_datasets,
+    all_target_datasets,
+    all_tasks,
+    grid_configs,
+)
 
 
 @dataclass(frozen=True)
@@ -87,8 +97,7 @@ class TargetStatistics:
         training_coverage: dict[Task, float] = {}
         class_counts: dict[Task, dict[str, int]] = {}
         class_distribution: dict[Task, dict[str, float]] = {}
-        tasks = cast(list[Task], get_args(Task))
-        for task in tasks:
+        for task in all_tasks:
             task_col = taskcol[task][target]
             cov_col = covcol[target]
 
@@ -132,43 +141,97 @@ class DatasetStatistics:
     members: dict[L2SourceDataset, MemberStatistics]  # Statistics per source dataset member
     target: dict[TargetDataset, TargetStatistics]  # Statistics per target dataset
 
+    @staticmethod
+    def get_sample_count_df(all_stats: dict[GridLevel, "DatasetStatistics"]) -> pd.DataFrame:
+        """Convert sample count data to DataFrame."""
+        rows = []
+        for grid_config in grid_configs:
+            stats = all_stats[grid_config.id]
+            for target_name, target_stats in stats.target.items():
+                for task in all_tasks:
+                    training_cells = target_stats.training_cells[task]
+                    coverage = target_stats.coverage[task]
+                    rows.append(
+                        {
+                            "Grid": grid_config.display_name,
+                            "Target": target_name.replace("darts_", ""),
+                            "Task": task.capitalize(),
+                            "Samples (Coverage)": training_cells,
+                            "Coverage %": coverage,
+                            "Grid_Level_Sort": grid_config.sort_key,
+                        }
+                    )
+        return pd.DataFrame(rows)
+
+    @staticmethod
+    def get_feature_count_df(all_stats: dict[GridLevel, "DatasetStatistics"]) -> pd.DataFrame:
+        """Convert feature count data to DataFrame."""
+        rows = []
+        for grid_config in grid_configs:
+            stats = all_stats[grid_config.id]
+            data_sources = list(stats.members.keys())
+
+            # Determine minimum cells across all data sources
+            min_cells = min(member_stats.dimensions["cell_ids"] for member_stats in stats.members.values())
+
+            # Get sample count from first target dataset (darts_rts)
+            first_target = stats.target["darts_rts"]
+            total_samples = first_target.training_cells["binary"]
+
+            rows.append(
+                {
+                    "Grid": grid_config.display_name,
+                    "Total Features": stats.total_features,
+                    "Data Sources": len(data_sources),
+                    "Inference Cells": min_cells,
+                    "Total Samples": total_samples,
+                    "Grid_Level_Sort": grid_config.sort_key,
+                }
+            )
+        return pd.DataFrame(rows)
+
+    @staticmethod
+    def get_feature_breakdown_df(all_stats: dict[GridLevel, "DatasetStatistics"]) -> pd.DataFrame:
+        """Convert feature breakdown data to DataFrame for stacked/donut charts."""
+        rows = []
+        for grid_config in grid_configs:
+            stats = all_stats[grid_config.id]
+            for member_name, member_stats in stats.members.items():
+                rows.append(
+                    {
+                        "Grid": grid_config.display_name,
+                        "Data Source": member_name,
+                        "Number of Features": member_stats.feature_count,
+                        "Grid_Level_Sort": grid_config.sort_key,
+                    }
+                )
+        return pd.DataFrame(rows)
+
 
 @st.cache_data
 def load_all_default_dataset_statistics() -> dict[GridLevel, DatasetStatistics]:
     dataset_stats: dict[GridLevel, DatasetStatistics] = {}
-    grid_levels: set[tuple[Grid, int]] = {
-        ("hex", 3),
-        ("hex", 4),
-        ("hex", 5),
-        ("hex", 6),
-        ("healpix", 6),
-        ("healpix", 7),
-        ("healpix", 8),
-        ("healpix", 9),
-        ("healpix", 10),
-    }
-    for grid, level in grid_levels:
-        with stopwatch(f"Loading statistics for grid={grid}, level={level}"):
-            grid_gdf = entropice.spatial.grids.open(grid, level)  # Ensure grid is registered
+    for grid_config in grid_configs:
+        with stopwatch(f"Loading statistics for grid={grid_config.grid}, level={grid_config.level}"):
+            grid_gdf = entropice.spatial.grids.open(grid_config.grid, grid_config.level)  # Ensure grid is registered
             total_cells = len(grid_gdf)
             assert total_cells > 0, "Grid must contain at least one cell."
             target_statistics: dict[TargetDataset, TargetStatistics] = {}
-            targets = cast(list[TargetDataset], get_args(TargetDataset))
-            for target in targets:
+            for target in all_target_datasets:
                 target_statistics[target] = TargetStatistics.compute(
-                    grid=grid, level=level, target=target, total_cells=total_cells
+                    grid=grid_config.grid, level=grid_config.level, target=target, total_cells=total_cells
                 )
             member_statistics: dict[L2SourceDataset, MemberStatistics] = {}
-            members = cast(list[L2SourceDataset], get_args(L2SourceDataset))
-            for member in members:
-                member_statistics[member] = MemberStatistics.compute(grid=grid, level=level, member=member)
+            for member in all_l2_source_datasets:
+                member_statistics[member] = MemberStatistics.compute(
+                    grid=grid_config.grid, level=grid_config.level, member=member
+                )
 
             total_features = sum(ms.feature_count for ms in member_statistics.values())
             total_size_bytes = sum(ms.size_bytes for ms in member_statistics.values()) + sum(
                 ts.size_bytes for ts in target_statistics.values()
             )
-            grid_level: GridLevel = cast(GridLevel, f"{grid}{level}")
-            dataset_stats[grid_level] = DatasetStatistics(
+            dataset_stats[grid_config.id] = DatasetStatistics(
                 total_features=total_features,
                 total_cells=total_cells,
                 size_bytes=total_size_bytes,

@@ -1,5 +1,6 @@
 """Shared types used across the entropice codebase."""
 
+from dataclasses import dataclass
 from typing import Literal
 
 type Grid = Literal["hex", "healpix"]
@@ -9,3 +10,60 @@ type L0SourceDataset = Literal["ArcticDEM", "ERA5", "AlphaEarth"]
 type L2SourceDataset = Literal["ArcticDEM", "ERA5-shoulder", "ERA5-seasonal", "ERA5-yearly", "AlphaEarth"]
 type Task = Literal["binary", "count", "density"]
 type Model = Literal["espa", "xgboost", "rf", "knn"]
+
+
+@dataclass(frozen=True)
+class GridConfig:
+    """Grid configuration specification with metadata."""
+
+    grid: Grid
+    level: int
+    id: GridLevel
+    display_name: str
+    sort_key: str
+
+    @classmethod
+    def from_grid_level(cls, grid_level: GridLevel) -> "GridConfig":
+        """Create a GridConfig from a GridLevel string."""
+        if grid_level.startswith("hex"):
+            grid = "hex"
+            level = int(grid_level[3:])
+        elif grid_level.startswith("healpix"):
+            grid = "healpix"
+            level = int(grid_level[7:])
+        else:
+            raise ValueError(f"Invalid grid level: {grid_level}")
+
+        display_name = f"{grid.capitalize()}-{level}"
+
+        return cls(
+            grid=grid,
+            level=level,
+            id=grid_level,
+            display_name=display_name,
+            sort_key=f"{grid}_{level:02d}",
+        )
+
+
+# Note: get_args() doesn't work with Python 3.12+ type statement, so we define explicit lists
+all_tasks: list[Task] = ["binary", "count", "density"]
+all_target_datasets: list[TargetDataset] = ["darts_rts", "darts_mllabels"]
+all_l2_source_datasets: list[L2SourceDataset] = [
+    "ArcticDEM",
+    "ERA5-shoulder",
+    "ERA5-seasonal",
+    "ERA5-yearly",
+    "AlphaEarth",
+]
+
+grid_configs: list[GridConfig] = [
+    GridConfig.from_grid_level("hex3"),
+    GridConfig.from_grid_level("hex4"),
+    GridConfig.from_grid_level("hex5"),
+    GridConfig.from_grid_level("hex6"),
+    GridConfig.from_grid_level("healpix6"),
+    GridConfig.from_grid_level("healpix7"),
+    GridConfig.from_grid_level("healpix8"),
+    GridConfig.from_grid_level("healpix9"),
+    GridConfig.from_grid_level("healpix10"),
+]

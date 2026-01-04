@@ -44,8 +44,12 @@ class TrainingResult:
         result_file = result_path / "search_results.parquet"
         preds_file = result_path / "predicted_probabilities.parquet"
         settings_file = result_path / "search_settings.toml"
-        if not all([result_file.exists(), preds_file.exists(), settings_file.exists()]):
-            raise FileNotFoundError(f"Missing required files in {result_path}")
+        if not result_file.exists():
+            raise FileNotFoundError(f"Missing results file in {result_path}")
+        if not settings_file.exists():
+            raise FileNotFoundError(f"Missing settings file in {result_path}")
+        if not preds_file.exists():
+            raise FileNotFoundError(f"Missing predictions file in {result_path}")
 
         created_at = result_path.stat().st_ctime
         settings = TrainingSettings(**(toml.load(settings_file)["settings"]))
@@ -119,7 +123,11 @@ def load_all_training_results() -> list[TrainingResult]:
     for result_path in results_dir.iterdir():
         if not result_path.is_dir():
             continue
-        training_result = TrainingResult.from_path(result_path)
+        try:
+            training_result = TrainingResult.from_path(result_path)
+        except FileNotFoundError as e:
+            st.warning(f"Skipping incomplete training result at {result_path}: {e}")
+            continue
         training_results.append(training_result)
 
     # Sort by creation time (most recent first)
