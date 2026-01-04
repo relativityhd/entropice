@@ -224,7 +224,11 @@ def render_parameter_distributions(results: pd.DataFrame, settings: dict | None 
                                 alt.Chart(value_counts)
                                 .mark_bar(color=bar_color)
                                 .encode(
-                                    alt.X(f"{formatted_col}:N", title=param_name, sort=None),
+                                    alt.X(
+                                        f"{formatted_col}:N",
+                                        title=param_name,
+                                        sort=None,
+                                    ),
                                     alt.Y("count:Q", title="Count"),
                                     tooltip=[
                                         alt.Tooltip(param_name, format=".2e"),
@@ -238,7 +242,11 @@ def render_parameter_distributions(results: pd.DataFrame, settings: dict | None 
                                 alt.Chart(value_counts)
                                 .mark_bar(color=bar_color)
                                 .encode(
-                                    alt.X(f"{param_name}:Q", title=param_name, scale=x_scale),
+                                    alt.X(
+                                        f"{param_name}:Q",
+                                        title=param_name,
+                                        scale=x_scale,
+                                    ),
                                     alt.Y("count:Q", title="Count"),
                                     tooltip=[
                                         alt.Tooltip(param_name, format=".3f"),
@@ -301,10 +309,18 @@ def render_parameter_distributions(results: pd.DataFrame, settings: dict | None 
                                 alt.Chart(df_plot)
                                 .mark_bar(color=bar_color)
                                 .encode(
-                                    alt.X(f"{param_name}:Q", bin=alt.Bin(maxbins=n_bins), title=param_name),
+                                    alt.X(
+                                        f"{param_name}:Q",
+                                        bin=alt.Bin(maxbins=n_bins),
+                                        title=param_name,
+                                    ),
                                     alt.Y("count()", title="Count"),
                                     tooltip=[
-                                        alt.Tooltip(f"{param_name}:Q", format=format_str, bin=True),
+                                        alt.Tooltip(
+                                            f"{param_name}:Q",
+                                            format=format_str,
+                                            bin=True,
+                                        ),
                                         "count()",
                                     ],
                                 )
@@ -396,9 +412,15 @@ def render_score_vs_parameter(results: pd.DataFrame, metric: str):
                                     scale=alt.Scale(range=get_palette(metric, n_colors=256)),
                                     legend=None,
                                 ),
-                                tooltip=[alt.Tooltip(param_name, format=".2e"), alt.Tooltip(metric, format=".4f")],
+                                tooltip=[
+                                    alt.Tooltip(param_name, format=".2e"),
+                                    alt.Tooltip(metric, format=".4f"),
+                                ],
                             )
-                            .properties(height=300, title=f"{metric} vs {param_name} (log scale)")
+                            .properties(
+                                height=300,
+                                title=f"{metric} vs {param_name} (log scale)",
+                            )
                         )
                     else:
                         chart = (
@@ -412,7 +434,10 @@ def render_score_vs_parameter(results: pd.DataFrame, metric: str):
                                     scale=alt.Scale(range=get_palette(metric, n_colors=256)),
                                     legend=None,
                                 ),
-                                tooltip=[alt.Tooltip(param_name, format=".3f"), alt.Tooltip(metric, format=".4f")],
+                                tooltip=[
+                                    alt.Tooltip(param_name, format=".3f"),
+                                    alt.Tooltip(metric, format=".4f"),
+                                ],
                             )
                             .properties(height=300, title=f"{metric} vs {param_name}")
                         )
@@ -568,7 +593,16 @@ def render_binned_parameter_space(results: pd.DataFrame, metric: str):
     if len(param_names) == 2:
         # Simple case: just one pair
         x_param, y_param = param_names_sorted
-        _render_2d_param_plot(results_binned, x_param, y_param, score_col, bin_info, hex_colors, metric, height=500)
+        _render_2d_param_plot(
+            results_binned,
+            x_param,
+            y_param,
+            score_col,
+            bin_info,
+            hex_colors,
+            metric,
+            height=500,
+        )
     else:
         # Multiple parameters: create structured plots
         st.markdown(f"**Exploring {len(param_names)} parameters:** {', '.join(param_names_sorted)}")
@@ -599,7 +633,14 @@ def render_binned_parameter_space(results: pd.DataFrame, metric: str):
 
                         with cols[col_idx]:
                             _render_2d_param_plot(
-                                results_binned, x_param, y_param, score_col, bin_info, hex_colors, metric, height=350
+                                results_binned,
+                                x_param,
+                                y_param,
+                                score_col,
+                                bin_info,
+                                hex_colors,
+                                metric,
+                                height=350,
                             )
 
 
@@ -708,7 +749,10 @@ def render_score_evolution(results: pd.DataFrame, metric: str):
 
     # Get colormap for score evolution
     evolution_cmap = get_cmap("score_evolution")
-    evolution_colors = [mcolors.rgb2hex(evolution_cmap(0.3)), mcolors.rgb2hex(evolution_cmap(0.7))]
+    evolution_colors = [
+        mcolors.rgb2hex(evolution_cmap(0.3)),
+        mcolors.rgb2hex(evolution_cmap(0.7)),
+    ]
 
     # Create line chart
     chart = (
@@ -717,13 +761,21 @@ def render_score_evolution(results: pd.DataFrame, metric: str):
         .encode(
             alt.X("Iteration", title="Iteration"),
             alt.Y("value", title=metric.replace("_", " ").title()),
-            alt.Color("Type", legend=alt.Legend(title=""), scale=alt.Scale(range=evolution_colors)),
+            alt.Color(
+                "Type",
+                legend=alt.Legend(title=""),
+                scale=alt.Scale(range=evolution_colors),
+            ),
             strokeDash=alt.StrokeDash(
                 "Type",
                 legend=None,
                 scale=alt.Scale(domain=["Score", "Best So Far"], range=[[1, 0], [5, 5]]),
             ),
-            tooltip=["Iteration", "Type", alt.Tooltip("value", format=".4f", title="Score")],
+            tooltip=[
+                "Iteration",
+                "Type",
+                alt.Tooltip("value", format=".4f", title="Score"),
+            ],
         )
         .properties(height=400)
     )
@@ -1195,7 +1247,13 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
     with col1:
         # Filter by confusion category
         if task == "binary":
-            categories = ["All", "True Positive", "False Positive", "True Negative", "False Negative"]
+            categories = [
+                "All",
+                "True Positive",
+                "False Positive",
+                "True Negative",
+                "False Negative",
+            ]
         else:
             categories = ["All", "Correct", "Incorrect"]
 
@@ -1206,7 +1264,14 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
         )
 
     with col2:
-        opacity = st.slider("Opacity", min_value=0.1, max_value=1.0, value=0.7, step=0.1, key="confusion_map_opacity")
+        opacity = st.slider(
+            "Opacity",
+            min_value=0.1,
+            max_value=1.0,
+            value=0.7,
+            step=0.1,
+            key="confusion_map_opacity",
+        )
 
     # Filter data if needed
     if selected_category != "All":

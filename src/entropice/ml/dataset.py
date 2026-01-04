@@ -99,7 +99,14 @@ def bin_values(
     """
     labels_dict = {
         "count": ["None", "Very Few", "Few", "Several", "Many", "Very Many"],
-        "density": ["Empty", "Very Sparse", "Sparse", "Moderate", "Dense", "Very Dense"],
+        "density": [
+            "Empty",
+            "Very Sparse",
+            "Sparse",
+            "Moderate",
+            "Dense",
+            "Very Dense",
+        ],
     }
     labels = labels_dict[task]
 
@@ -186,7 +193,13 @@ class DatasetEnsemble:
     level: int
     target: Literal["darts_rts", "darts_mllabels"]
     members: list[L2SourceDataset] = field(
-        default_factory=lambda: ["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
+        default_factory=lambda: [
+            "AlphaEarth",
+            "ArcticDEM",
+            "ERA5-yearly",
+            "ERA5-seasonal",
+            "ERA5-shoulder",
+        ]
     )
     dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
     variable_filters: dict[str, list[str]] = field(default_factory=dict)
@@ -277,7 +290,9 @@ class DatasetEnsemble:
         return targets
 
     def _prep_era5(
-        self, targets: gpd.GeoDataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]
+        self,
+        targets: gpd.GeoDataFrame,
+        temporal: Literal["yearly", "seasonal", "shoulder"],
     ) -> pd.DataFrame:
         era5 = self._read_member("ERA5-" + temporal, targets)
         era5_df = era5.to_dataframe()
@@ -352,7 +367,9 @@ class DatasetEnsemble:
         print(f"=== Total number of features in dataset: {stats['total_features']}")
 
     def create(
-        self, filter_target_col: str | None = None, cache_mode: Literal["n", "o", "r"] = "r"
+        self,
+        filter_target_col: str | None = None,
+        cache_mode: Literal["n", "o", "r"] = "r",
     ) -> gpd.GeoDataFrame:
         # n: no cache, o: overwrite cache, r: read cache if exists
         cache_file = entropice.utils.paths.get_dataset_cache(self.id(), subset=filter_target_col)
@@ -438,7 +455,10 @@ class DatasetEnsemble:
                 yield dataset
 
     def _cat_and_split(
-        self, dataset: gpd.GeoDataFrame, task: Task, device: Literal["cpu", "cuda", "torch"]
+        self,
+        dataset: gpd.GeoDataFrame,
+        task: Task,
+        device: Literal["cpu", "cuda", "torch"],
     ) -> CategoricalTrainingDataset:
         taskcol = self.taskcol(task)
 

@@ -11,7 +11,9 @@ from entropice.dashboard.utils.colors import get_palette
 from entropice.ml.dataset import CategoricalTrainingDataset
 
 
-def render_all_distribution_histograms(train_data_dict: dict[str, CategoricalTrainingDataset]):
+def render_all_distribution_histograms(
+    train_data_dict: dict[str, CategoricalTrainingDataset],
+):
     """Render histograms for all three tasks side by side.
 
     Args:
@@ -81,7 +83,13 @@ def render_all_distribution_histograms(train_data_dict: dict[str, CategoricalTra
                 height=400,
                 margin={"l": 20, "r": 20, "t": 20, "b": 20},
                 showlegend=True,
-                legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
+                legend={
+                    "orientation": "h",
+                    "yanchor": "bottom",
+                    "y": 1.02,
+                    "xanchor": "right",
+                    "x": 1,
+                },
                 xaxis_title=None,
                 yaxis_title="Count",
                 xaxis={"tickangle": -45},
@@ -137,7 +145,10 @@ def _assign_colors_by_mode(gdf, color_mode, dataset, selected_task):
         gdf["fill_color"] = gdf["color"].apply(hex_to_rgb)
 
     elif color_mode == "split":
-        split_colors = {"train": [66, 135, 245], "test": [245, 135, 66]}  # Blue  # Orange
+        split_colors = {
+            "train": [66, 135, 245],
+            "test": [245, 135, 66],
+        }  # Blue  # Orange
         gdf["fill_color"] = gdf["split"].map(split_colors)
 
     return gdf
@@ -168,7 +179,14 @@ def render_spatial_map(train_data_dict: dict[str, CategoricalTrainingDataset]):
         )
 
     with col2:
-        opacity = st.slider("Opacity", min_value=0.1, max_value=1.0, value=0.7, step=0.1, key="spatial_map_opacity")
+        opacity = st.slider(
+            "Opacity",
+            min_value=0.1,
+            max_value=1.0,
+            value=0.7,
+            step=0.1,
+            key="spatial_map_opacity",
+        )
 
     # Determine which task dataset to use and color mode
     if vis_mode == "split":
@@ -258,7 +276,10 @@ def render_spatial_map(train_data_dict: dict[str, CategoricalTrainingDataset]):
     # Set initial view state (centered on the Arctic)
     # Adjust pitch and zoom based on whether we're using elevation
     view_state = pdk.ViewState(
-        latitude=70, longitude=0, zoom=2 if not use_elevation else 1.5, pitch=0 if not use_elevation else 45
+        latitude=70,
+        longitude=0,
+        zoom=2 if not use_elevation else 1.5,
+        pitch=0 if not use_elevation else 45,
     )
 
     # Create deck

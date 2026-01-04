@@ -20,7 +20,9 @@ set_config(array_api_dispatch=True)
 
 
 def predict_proba(
-    e: DatasetEnsemble, clf: RandomForestClassifier | ESPAClassifier | XGBClassifier, classes: list
+    e: DatasetEnsemble,
+    clf: RandomForestClassifier | ESPAClassifier | XGBClassifier,
+    classes: list,
 ) -> gpd.GeoDataFrame:
     """Get predicted probabilities for each cell.
 

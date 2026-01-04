@@ -125,8 +125,14 @@ def _get_xy_chunk(chunk: np.ndarray, x: np.ndarray, y: np.ndarray, block_info=No
     cs = 3600
 
     # Calculate safe slice bounds for edge chunks
-    y_start, y_end = max(0, cs * chunk_loc[0] - d), min(len(y), cs * chunk_loc[0] + cs + d)
-    x_start, x_end = max(0, cs * chunk_loc[1] - d), min(len(x), cs * chunk_loc[1] + cs + d)
+    y_start, y_end = (
+        max(0, cs * chunk_loc[0] - d),
+        min(len(y), cs * chunk_loc[0] + cs + d),
+    )
+    x_start, x_end = (
+        max(0, cs * chunk_loc[1] - d),
+        min(len(x), cs * chunk_loc[1] + cs + d),
+    )
 
     # Extract coordinate arrays with safe bounds
     y_chunk = cp.asarray(y[y_start:y_end])
@@ -162,7 +168,11 @@ def _enrich_chunk(chunk: np.ndarray, x: np.ndarray, y: np.ndarray, block_info=No
     if np.all(np.isnan(chunk)):
         # Return an array of NaNs with the expected shape
         return np.full(
-            (12, chunk.shape[0] - 2 * large_kernels.size_px, chunk.shape[1] - 2 * large_kernels.size_px),
+            (
+                12,
+                chunk.shape[0] - 2 * large_kernels.size_px,
+                chunk.shape[1] - 2 * large_kernels.size_px,
+            ),
             np.nan,
             dtype=np.float32,
         )
@@ -171,7 +181,11 @@ def _enrich_chunk(chunk: np.ndarray, x: np.ndarray, y: np.ndarray, block_info=No
 
     # Interpolate missing values in chunk (for patches smaller than 7x7 pixels)
     mask = cp.isnan(chunk)
-    mask &= ~binary_dilation(binary_erosion(mask, iterations=3, brute_force=True), iterations=3, brute_force=True)
+    mask &= ~binary_dilation(
+        binary_erosion(mask, iterations=3, brute_force=True),
+        iterations=3,
+        brute_force=True,
+    )
     if cp.any(mask):
         # Find indices of valid values
         indices = distance_transform_edt(mask, return_distances=False, return_indices=True)

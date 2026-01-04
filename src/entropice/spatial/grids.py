@@ -131,7 +131,9 @@ def create_global_hex_grid(resolution):
                 executor.submit(_get_cell_polygon, hex0_cell, resolution): hex0_cell for hex0_cell in hex0_cells
             }
             for future in track(
-                as_completed(future_to_hex), description="Creating hex polygons...", total=len(hex0_cells)
+                as_completed(future_to_hex),
+                description="Creating hex polygons...",
+                total=len(hex0_cells),
             ):
                 hex_batch, hex_id_batch, hex_area_batch = future.result()
                 hex_list.extend(hex_batch)
@@ -157,7 +159,10 @@ def create_global_hex_grid(resolution):
             hex_area_list.append(hex_area)
 
     # Create GeoDataFrame
-    grid = gpd.GeoDataFrame({"cell_id": hex_id_list, "cell_area": hex_area_list, "geometry": hex_list}, crs="EPSG:4326")
+    grid = gpd.GeoDataFrame(
+        {"cell_id": hex_id_list, "cell_area": hex_area_list, "geometry": hex_list},
+        crs="EPSG:4326",
+    )
 
     return grid
 

@@ -77,7 +77,20 @@ def download(grid: Grid, level: int):
     for year in track(range(2024, 2025), total=1, description="Processing years..."):
         embedding_collection = ee.ImageCollection("GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL")
         embedding_collection = embedding_collection.filterDate(f"{year}-01-01", f"{year}-12-31")
-        aggs = ["mean", "stdDev", "min", "max", "count", "median", "p1", "p5", "p25", "p75", "p95", "p99"]
+        aggs = [
+            "mean",
+            "stdDev",
+            "min",
+            "max",
+            "count",
+            "median",
+            "p1",
+            "p5",
+            "p25",
+            "p75",
+            "p95",
+            "p99",
+        ]
         bands = [f"A{str(i).zfill(2)}_{agg}" for i in range(64) for agg in aggs]
 
         def extract_embedding(feature):
@@ -136,7 +149,20 @@ def combine_to_zarr(grid: Grid, level: int):
     """
     cell_ids = grids.get_cell_ids(grid, level)
     years = list(range(2018, 2025))
-    aggs = ["mean", "stdDev", "min", "max", "count", "median", "p1", "p5", "p25", "p75", "p95", "p99"]
+    aggs = [
+        "mean",
+        "stdDev",
+        "min",
+        "max",
+        "count",
+        "median",
+        "p1",
+        "p5",
+        "p25",
+        "p75",
+        "p95",
+        "p99",
+    ]
     bands = [f"A{str(i).zfill(2)}" for i in range(64)]
 
     a = xr.DataArray(

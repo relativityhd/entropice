@@ -142,7 +142,9 @@ class DatasetStatistics:
     target: dict[TargetDataset, TargetStatistics]  # Statistics per target dataset
 
     @staticmethod
-    def get_sample_count_df(all_stats: dict[GridLevel, "DatasetStatistics"]) -> pd.DataFrame:
+    def get_sample_count_df(
+        all_stats: dict[GridLevel, "DatasetStatistics"],
+    ) -> pd.DataFrame:
         """Convert sample count data to DataFrame."""
         rows = []
         for grid_config in grid_configs:
@@ -164,7 +166,9 @@ class DatasetStatistics:
         return pd.DataFrame(rows)
 
     @staticmethod
-    def get_feature_count_df(all_stats: dict[GridLevel, "DatasetStatistics"]) -> pd.DataFrame:
+    def get_feature_count_df(
+        all_stats: dict[GridLevel, "DatasetStatistics"],
+    ) -> pd.DataFrame:
         """Convert feature count data to DataFrame."""
         rows = []
         for grid_config in grid_configs:
@@ -191,7 +195,9 @@ class DatasetStatistics:
         return pd.DataFrame(rows)
 
     @staticmethod
-    def get_feature_breakdown_df(all_stats: dict[GridLevel, "DatasetStatistics"]) -> pd.DataFrame:
+    def get_feature_breakdown_df(
+        all_stats: dict[GridLevel, "DatasetStatistics"],
+    ) -> pd.DataFrame:
         """Convert feature breakdown data to DataFrame for stacked/donut charts."""
         rows = []
         for grid_config in grid_configs:
@@ -219,7 +225,10 @@ def load_all_default_dataset_statistics() -> dict[GridLevel, DatasetStatistics]:
             target_statistics: dict[TargetDataset, TargetStatistics] = {}
             for target in all_target_datasets:
                 target_statistics[target] = TargetStatistics.compute(
-                    grid=grid_config.grid, level=grid_config.level, target=target, total_cells=total_cells
+                    grid=grid_config.grid,
+                    level=grid_config.level,
+                    target=target,
+                    total_cells=total_cells,
                 )
             member_statistics: dict[L2SourceDataset, MemberStatistics] = {}
             for member in all_l2_source_datasets:
@@ -357,7 +366,10 @@ class TrainingDatasetStatistics:
 
     @classmethod
     def compute(
-        cls, ensemble: DatasetEnsemble, task: Task, dataset: gpd.GeoDataFrame | None = None
+        cls,
+        ensemble: DatasetEnsemble,
+        task: Task,
+        dataset: gpd.GeoDataFrame | None = None,
     ) -> "TrainingDatasetStatistics":
         dataset = dataset or ensemble.create(filter_target_col=ensemble.covcol)
         categorical_dataset = ensemble._cat_and_split(dataset, task=task, device="cpu")

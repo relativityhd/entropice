@@ -19,7 +19,9 @@ class ModelDisplayInfo:
 
 model_display_infos: dict[Model, ModelDisplayInfo] = {
     "espa": ModelDisplayInfo(
-        keyword="espa", short="eSPA", long="entropy-optimal Scalable Probabilistic Approximations algorithm"
+        keyword="espa",
+        short="eSPA",
+        long="entropy-optimal Scalable Probabilistic Approximations algorithm",
     ),
     "xgboost": ModelDisplayInfo(keyword="xgboost", short="XGBoost", long="Extreme Gradient Boosting"),
     "rf": ModelDisplayInfo(keyword="rf", short="Random Forest", long="Random Forest Classifier"),

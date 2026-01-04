@@ -95,7 +95,9 @@ def get_palette(variable: str, n_colors: int) -> list[str]:
     return colors
 
 
-def generate_unified_colormap(settings: dict) -> tuple[mcolors.ListedColormap, mcolors.ListedColormap, list[str]]:
+def generate_unified_colormap(
+    settings: dict,
+) -> tuple[mcolors.ListedColormap, mcolors.ListedColormap, list[str]]:
     """Generate unified colormaps for all plotting libraries.
 
     This function creates consistent color schemes across Matplotlib/Ultraplot,
@@ -125,7 +127,10 @@ def generate_unified_colormap(settings: dict) -> tuple[mcolors.ListedColormap, m
         if is_dark_theme:
             base_colors = ["#1f77b4", "#ff7f0e"]  # Blue and orange for dark theme
         else:
-            base_colors = ["#3498db", "#e74c3c"]  # Brighter blue and red for light theme
+            base_colors = [
+                "#3498db",
+                "#e74c3c",
+            ]  # Brighter blue and red for light theme
     else:
         # For multi-class: use a sequential colormap
         # Use matplotlib's viridis colormap

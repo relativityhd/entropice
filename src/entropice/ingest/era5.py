@@ -204,15 +204,36 @@ def download_daily_aggregated():
     )
 
     # Assign attributes
-    daily_raw["t2m_max"].attrs = {"long_name": "Daily maximum 2 metre temperature", "units": "K"}
-    daily_raw["t2m_min"].attrs = {"long_name": "Daily minimum 2 metre temperature", "units": "K"}
-    daily_raw["t2m_mean"].attrs = {"long_name": "Daily mean 2 metre temperature", "units": "K"}
+    daily_raw["t2m_max"].attrs = {
+        "long_name": "Daily maximum 2 metre temperature",
+        "units": "K",
+    }
+    daily_raw["t2m_min"].attrs = {
+        "long_name": "Daily minimum 2 metre temperature",
+        "units": "K",
+    }
+    daily_raw["t2m_mean"].attrs = {
+        "long_name": "Daily mean 2 metre temperature",
+        "units": "K",
+    }
     daily_raw["snowc_mean"].attrs = {"long_name": "Daily mean snow cover", "units": "m"}
     daily_raw["sde_mean"].attrs = {"long_name": "Daily mean snow depth", "units": "m"}
-    daily_raw["lblt_max"].attrs = {"long_name": "Daily maximum lake ice bottom temperature", "units": "K"}
-    daily_raw["tp"].attrs = {"long_name": "Daily total precipitation", "units": "m"}  # Units are rather m^3 / m^2
-    daily_raw["sf"].attrs = {"long_name": "Daily total snow fall", "units": "m"}  # Units are rather m^3 / m^2
-    daily_raw["sshf"].attrs = {"long_name": "Daily total surface sensible heat flux", "units": "J/m²"}
+    daily_raw["lblt_max"].attrs = {
+        "long_name": "Daily maximum lake ice bottom temperature",
+        "units": "K",
+    }
+    daily_raw["tp"].attrs = {
+        "long_name": "Daily total precipitation",
+        "units": "m",
+    }  # Units are rather m^3 / m^2
+    daily_raw["sf"].attrs = {
+        "long_name": "Daily total snow fall",
+        "units": "m",
+    }  # Units are rather m^3 / m^2
+    daily_raw["sshf"].attrs = {
+        "long_name": "Daily total surface sensible heat flux",
+        "units": "J/m²",
+    }
 
     daily_raw = daily_raw.odc.assign_crs("epsg:4326")
     daily_raw = daily_raw.drop_vars(["surface", "number", "depthBelowLandLayer"])
@@ -281,11 +302,17 @@ def daily_enrich():
 
     # Formulas based on Groeke et. al. (2025) Stochastic Weather generation...
     daily["t2m_avg"] = (daily.t2m_max + daily.t2m_min) / 2
-    daily.t2m_avg.attrs = {"long_name": "Daily average 2 metre temperature", "units": "K"}
+    daily.t2m_avg.attrs = {
+        "long_name": "Daily average 2 metre temperature",
+        "units": "K",
+    }
     _store("t2m_avg")
 
     daily["t2m_range"] = daily.t2m_max - daily.t2m_min
-    daily.t2m_range.attrs = {"long_name": "Daily range of 2 metre temperature", "units": "K"}
+    daily.t2m_range.attrs = {
+        "long_name": "Daily range of 2 metre temperature",
+        "units": "K",
+    }
     _store("t2m_range")
 
     with np.errstate(invalid="ignore"):
@@ -298,7 +325,10 @@ def daily_enrich():
     _store("thawing_degree_days")
 
     daily["freezing_degree_days"] = (273.15 - daily.t2m_avg).clip(min=0)
-    daily.freezing_degree_days.attrs = {"long_name": "Freezing degree days", "units": "K"}
+    daily.freezing_degree_days.attrs = {
+        "long_name": "Freezing degree days",
+        "units": "K",
+    }
     _store("freezing_degree_days")
 
     daily["thawing_days"] = (daily.t2m_avg > 273.15).where(~daily.t2m_avg.isnull())
@@ -425,7 +455,12 @@ def multi_monthly_aggregate(agg: Literal["yearly", "seasonal", "shoulder"] = "ye
 
     multimonthly_store = get_era5_stores(agg)
     print(f"Saving empty multi-monthly ERA5 data to {multimonthly_store}.")
-    multimonthly.to_zarr(multimonthly_store, mode="w", encoding=codecs.from_ds(multimonthly), consolidated=False)
+    multimonthly.to_zarr(
+        multimonthly_store,
+        mode="w",
+        encoding=codecs.from_ds(multimonthly),
+        consolidated=False,
+    )
 
     def _store(var):
         nonlocal multimonthly
@@ -512,14 +547,20 @@ def yearly_thaw_periods():
     never_thaws = (daily.thawing_days.resample(time="12MS").sum(dim="time") == 0).persist()
 
     first_thaw_day = daily.thawing_days.resample(time="12MS").map(_get_first_day).where(~never_thaws)
-    first_thaw_day.attrs = {"long_name": "Day of first thaw in year", "units": "day of year"}
+    first_thaw_day.attrs = {
+        "long_name": "Day of first thaw in year",
+        "units": "day of year",
+    }
     _store_in_yearly(first_thaw_day, "day_of_first_thaw")
 
     n_days_in_year = xr.where(366, 365, daily.time[::-1].dt.is_leap_year).resample(time="12MS").first()
     last_thaw_day = n_days_in_year - daily.thawing_days[::-1].resample(time="12MS").map(_get_first_day).where(
         ~never_thaws
     )
-    last_thaw_day.attrs = {"long_name": "Day of last thaw in year", "units": "day of year"}
+    last_thaw_day.attrs = {
+        "long_name": "Day of last thaw in year",
+        "units": "day of year",
+    }
     _store_in_yearly(last_thaw_day, "day_of_last_thaw")
 
 
@@ -532,14 +573,20 @@ def yearly_freeze_periods():
     never_freezes = (daily.freezing_days.resample(time="12MS").sum(dim="time") == 0).persist()
 
     first_freeze_day = daily.freezing_days.resample(time="12MS").map(_get_first_day).where(~never_freezes)
-    first_freeze_day.attrs = {"long_name": "Day of first freeze in year", "units": "day of year"}
+    first_freeze_day.attrs = {
+        "long_name": "Day of first freeze in year",
+        "units": "day of year",
+    }
     _store_in_yearly(first_freeze_day, "day_of_first_freeze")
 
     n_days_in_year = xr.where(366, 365, daily.time[::-1].dt.is_leap_year).resample(time="12MS").last()
     last_freeze_day = n_days_in_year - daily.freezing_days[::-1].resample(time="12MS").map(_get_first_day).where(
         ~never_freezes
     )
-    last_freeze_day.attrs = {"long_name": "Day of last freeze in year", "units": "day of year"}
+    last_freeze_day.attrs = {
+        "long_name": "Day of last freeze in year",
+        "units": "day of year",
+    }
     _store_in_yearly(last_freeze_day, "day_of_last_freeze")
 
 
@@ -728,7 +775,12 @@ def spatial_agg(
             pxbuffer=10,
         )
 
-        aggregated = aggregated.chunk({"cell_ids": min(len(aggregated.cell_ids), 10000), "time": len(aggregated.time)})
+        aggregated = aggregated.chunk(
+            {
+                "cell_ids": min(len(aggregated.cell_ids), 10000),
+                "time": len(aggregated.time),
+            }
+        )
         store = get_era5_stores(agg, grid, level)
         with stopwatch(f"Saving spatially aggregated {agg} ERA5 data to {store}"):
             aggregated.to_zarr(store, mode="w", consolidated=False, encoding=codecs.from_ds(aggregated))

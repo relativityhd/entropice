@@ -330,7 +330,10 @@ def render_era5_overview(ds: xr.Dataset, temporal_type: str):
 
     with col3:
         time_values = pd.to_datetime(ds["time"].values)
-        st.metric("Time Steps", f"{time_values.min().strftime('%Y')}–{time_values.max().strftime('%Y')}")
+        st.metric(
+            "Time Steps",
+            f"{time_values.min().strftime('%Y')}–{time_values.max().strftime('%Y')}",
+        )
 
     with col4:
         if has_agg:
@@ -398,11 +401,15 @@ def render_era5_plots(ds: xr.Dataset, temporal_type: str):
         col1, col2, col3 = st.columns([2, 2, 1])
         with col1:
             selected_var = st.selectbox(
-                "Select variable to visualize", options=variables, key=f"era5_{temporal_type}_var_select"
+                "Select variable to visualize",
+                options=variables,
+                key=f"era5_{temporal_type}_var_select",
             )
         with col2:
             selected_agg = st.selectbox(
-                "Aggregation", options=ds["aggregations"].values, key=f"era5_{temporal_type}_agg_select"
+                "Aggregation",
+                options=ds["aggregations"].values,
+                key=f"era5_{temporal_type}_agg_select",
             )
         with col3:
             show_std = st.checkbox("Show ±1 Std", value=True, key=f"era5_{temporal_type}_show_std")
@@ -411,7 +418,9 @@ def render_era5_plots(ds: xr.Dataset, temporal_type: str):
         col1, col2 = st.columns([3, 1])
         with col1:
             selected_var = st.selectbox(
-                "Select variable to visualize", options=variables, key=f"era5_{temporal_type}_var_select"
+                "Select variable to visualize",
+                options=variables,
+                key=f"era5_{temporal_type}_var_select",
             )
         with col2:
             show_std = st.checkbox("Show ±1 Std", value=True, key=f"era5_{temporal_type}_show_std")
@@ -614,7 +623,10 @@ def render_alphaearth_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str):
     deck = pdk.Deck(
         layers=[layer],
         initial_view_state=view_state,
-        tooltip={"html": "<b>Value:</b> {value}", "style": {"backgroundColor": "steelblue", "color": "white"}},
+        tooltip={
+            "html": "<b>Value:</b> {value}",
+            "style": {"backgroundColor": "steelblue", "color": "white"},
+        },
         map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
     )
 
@@ -746,7 +758,10 @@ def render_arcticdem_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str):
         deck = pdk.Deck(
             layers=[layer],
             initial_view_state=view_state,
-            tooltip={"html": tooltip_html, "style": {"backgroundColor": "steelblue", "color": "white"}},
+            tooltip={
+                "html": tooltip_html,
+                "style": {"backgroundColor": "steelblue", "color": "white"},
+            },
             map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
         )
 
@@ -784,7 +799,14 @@ def render_areas_map(grid_gdf: gpd.GeoDataFrame, grid: str):
         )
 
     with col2:
-        opacity = st.slider("Opacity", min_value=0.1, max_value=1.0, value=0.7, step=0.1, key="areas_map_opacity")
+        opacity = st.slider(
+            "Opacity",
+            min_value=0.1,
+            max_value=1.0,
+            value=0.7,
+            step=0.1,
+            key="areas_map_opacity",
+        )
 
     # Create GeoDataFrame
     gdf = grid_gdf.copy()
@@ -896,7 +918,9 @@ def render_era5_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str, tempor
             selected_var = st.selectbox("Variable", options=variables, key=f"era5_{temporal_type}_var")
         with col2:
             selected_agg = st.selectbox(
-                "Aggregation", options=ds["aggregations"].values, key=f"era5_{temporal_type}_agg"
+                "Aggregation",
+                options=ds["aggregations"].values,
+                key=f"era5_{temporal_type}_agg",
             )
         with col3:
             opacity = st.slider("Opacity", 0.1, 1.0, 0.7, 0.1, key=f"era5_{temporal_type}_opacity")
@@ -1022,7 +1046,10 @@ def render_era5_map(ds: xr.Dataset, targets: gpd.GeoDataFrame, grid: str, tempor
         deck = pdk.Deck(
             layers=[layer],
             initial_view_state=view_state,
-            tooltip={"html": tooltip_html, "style": {"backgroundColor": "steelblue", "color": "white"}},
+            tooltip={
+                "html": tooltip_html,
+                "style": {"backgroundColor": "steelblue", "color": "white"},
+            },
             map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
         )
 

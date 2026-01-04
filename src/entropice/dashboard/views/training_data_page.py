@@ -14,7 +14,10 @@ from entropice.dashboard.plots.source_data import (
     render_era5_overview,
     render_era5_plots,
 )
-from entropice.dashboard.plots.training_data import render_all_distribution_histograms, render_spatial_map
+from entropice.dashboard.plots.training_data import (
+    render_all_distribution_histograms,
+    render_spatial_map,
+)
 from entropice.dashboard.utils.loaders import load_all_training_data, load_source_data
 from entropice.ml.dataset import DatasetEnsemble
 from entropice.spatial import grids
@@ -42,7 +45,10 @@ def render_training_data_page():
         ]
 
         grid_level_combined = st.selectbox(
-            "Grid Configuration", options=grid_options, index=0, help="Select the grid system and resolution level"
+            "Grid Configuration",
+            options=grid_options,
+            index=0,
+            help="Select the grid system and resolution level",
         )
 
         # Parse grid type and level
@@ -60,7 +66,13 @@ def render_training_data_page():
         # Members selection
         st.subheader("Dataset Members")
 
-        all_members = ["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
+        all_members = [
+            "AlphaEarth",
+            "ArcticDEM",
+            "ERA5-yearly",
+            "ERA5-seasonal",
+            "ERA5-shoulder",
+        ]
         selected_members = []
 
         for member in all_members:
@@ -69,7 +81,10 @@ def render_training_data_page():
 
         # Form submit button
         load_button = st.form_submit_button(
-            "Load Dataset", type="primary", width="stretch", disabled=len(selected_members) == 0
+            "Load Dataset",
+            type="primary",
+            width="stretch",
+            disabled=len(selected_members) == 0,
         )
 
     # Create DatasetEnsemble only when form is submitted

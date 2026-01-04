@@ -135,7 +135,9 @@ def load_all_training_results() -> list[TrainingResult]:
     return training_results
 
 
-def load_all_training_data(e: DatasetEnsemble) -> dict[Task, CategoricalTrainingDataset]:
+def load_all_training_data(
+    e: DatasetEnsemble,
+) -> dict[Task, CategoricalTrainingDataset]:
     """Load training data for all three tasks.
 
     Args:

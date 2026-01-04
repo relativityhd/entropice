@@ -5,7 +5,10 @@ from zarr.codecs import BloscCodec
 
 
 def from_ds(
-    ds: xr.Dataset, store_floats_as_float32: bool = True, include_coords: bool = True, filter_existing: bool = True
+    ds: xr.Dataset,
+    store_floats_as_float32: bool = True,
+    include_coords: bool = True,
+    filter_existing: bool = True,
 ) -> dict:
     """Create compression encoding for zarr dataset storage.
 

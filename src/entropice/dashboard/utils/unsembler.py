@@ -65,7 +65,9 @@ def extract_embedding_features(
 
 
 def extract_era5_features(
-    model_state: xr.Dataset, importance_type: str = "feature_weights", temporal_group: str | None = None
+    model_state: xr.Dataset,
+    importance_type: str = "feature_weights",
+    temporal_group: str | None = None,
 ) -> xr.DataArray | None:
     """Extract ERA5 features from the model state.
 
@@ -100,7 +102,17 @@ def extract_era5_features(
         - Shoulder: SHOULDER_year (e.g., "JFM_2020", "OND_2021")
         """
         parts = feature.split("_")
-        common_aggs = {"mean", "std", "min", "max", "median", "sum", "count", "q25", "q75"}
+        common_aggs = {
+            "mean",
+            "std",
+            "min",
+            "max",
+            "median",
+            "sum",
+            "count",
+            "q25",
+            "q75",
+        }
 
         # Find where the time part starts (after "era5" and variable name)
         # Pattern: era5_variable_time or era5_variable_time_agg
@@ -166,7 +178,17 @@ def extract_era5_features(
 
     def _extract_time_name(feature: str) -> str:
         parts = feature.split("_")
-        common_aggs = {"mean", "std", "min", "max", "median", "sum", "count", "q25", "q75"}
+        common_aggs = {
+            "mean",
+            "std",
+            "min",
+            "max",
+            "median",
+            "sum",
+            "count",
+            "q25",
+            "q75",
+        }
         if parts[-1] in common_aggs:
             # Has aggregation: era5_var_time_agg -> time is second to last
             return parts[-2]
@@ -179,11 +201,8 @@ def extract_era5_features(
 
         Pattern: era5_variable_season_year_agg or era5_variable_season_year
         """
-        parts = feature.split("_")
-        common_aggs = {"mean", "std", "min", "max", "median", "sum", "count", "q25", "q75"}
-
         # Look through parts to find season/shoulder indicators
-        for part in parts:
+        for part in feature.split("_"):
             if part.lower() in ["summer", "winter"]:
                 return part.lower()
             elif part.upper() in ["JFM", "AMJ", "JAS", "OND"]:
@@ -197,11 +216,26 @@ def extract_era5_features(
         For seasonal/shoulder features, find the year that comes after the season.
         """
         parts = feature.split("_")
-        common_aggs = {"mean", "std", "min", "max", "median", "sum", "count", "q25", "q75"}
+        common_aggs = {
+            "mean",
+            "std",
+            "min",
+            "max",
+            "median",
+            "sum",
+            "count",
+            "q25",
+            "q75",
+        }
 
         # Find the season/shoulder part, then the next part should be the year
         for i, part in enumerate(parts):
-            if part.lower() in ["summer", "winter"] or part.upper() in ["JFM", "AMJ", "JAS", "OND"]:
+            if part.lower() in ["summer", "winter"] or part.upper() in [
+                "JFM",
+                "AMJ",
+                "JAS",
+                "OND",
+            ]:
                 # Next part should be the year
                 if i + 1 < len(parts):
                     next_part = parts[i + 1]
@@ -218,7 +252,17 @@ def extract_era5_features(
 
     def _extract_agg_name(feature: str) -> str | None:
         parts = feature.split("_")
-        common_aggs = {"mean", "std", "min", "max", "median", "sum", "count", "q25", "q75"}
+        common_aggs = {
+            "mean",
+            "std",
+            "min",
+            "max",
+            "median",
+            "sum",
+            "count",
+            "q25",
+            "q75",
+        }
         if parts[-1] in common_aggs:
             return parts[-1]
         return None
@@ -255,7 +299,10 @@ def extract_era5_features(
 
         if has_agg:
             era5_features_array = era5_features_array.assign_coords(
-                agg=("feature", [_extract_agg_name(f) or "none" for f in era5_features]),
+                agg=(
+                    "feature",
+                    [_extract_agg_name(f) or "none" for f in era5_features],
+                ),
             )
             era5_features_array = era5_features_array.set_index(feature=["variable", "season", "year", "agg"]).unstack(
                 "feature"
@@ -274,7 +321,10 @@ def extract_era5_features(
         if has_agg:
             # Add aggregation dimension
             era5_features_array = era5_features_array.assign_coords(
-                agg=("feature", [_extract_agg_name(f) or "none" for f in era5_features]),
+                agg=(
+                    "feature",
+                    [_extract_agg_name(f) or "none" for f in era5_features],
+                ),
             )
             era5_features_array = era5_features_array.set_index(feature=["variable", "time", "agg"]).unstack("feature")
         else:
@@ -345,7 +395,14 @@ def extract_common_features(model_state: xr.Dataset, importance_type: str = "fea
             Returns None if no common features are found.
 
     """
-    common_feature_names = ["cell_area", "water_area", "land_area", "land_ratio", "lon", "lat"]
+    common_feature_names = [
+        "cell_area",
+        "water_area",
+        "land_area",
+        "land_ratio",
+        "lon",
+        "lat",
+    ]
 
     def _is_common_feature(feature: str) -> bool:
         return feature in common_feature_names

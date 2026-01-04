@@ -66,7 +66,10 @@ def render_inference_page():
     with col4:
         st.metric("Level", selected_result.settings.get("level", "Unknown"))
     with col5:
-        st.metric("Target", selected_result.settings.get("target", "Unknown").replace("darts_", ""))
+        st.metric(
+            "Target",
+            selected_result.settings.get("target", "Unknown").replace("darts_", ""),
+        )
 
     st.divider()
 

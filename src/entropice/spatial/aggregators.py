@@ -79,7 +79,19 @@ class _Aggregations:
 
     def aggnames(self) -> list[str]:
         if self._common:
-            return ["mean", "std", "min", "max", "median", "p1", "p5", "p25", "p75", "p95", "p99"]
+            return [
+                "mean",
+                "std",
+                "min",
+                "max",
+                "median",
+                "p1",
+                "p5",
+                "p25",
+                "p75",
+                "p95",
+                "p99",
+            ]
         names = []
         if self.mean:
             names.append("mean")
@@ -105,7 +117,15 @@ class _Aggregations:
         cell_data[1, ...] = flattened_var.std(dim="z", skipna=True).to_numpy()
         cell_data[2, ...] = flattened_var.min(dim="z", skipna=True).to_numpy()
         cell_data[3, ...] = flattened_var.max(dim="z", skipna=True).to_numpy()
-        quantiles_to_compute = [0.5, 0.01, 0.05, 0.25, 0.75, 0.95, 0.99]  # ? Ordering is important here!
+        quantiles_to_compute = [
+            0.5,
+            0.01,
+            0.05,
+            0.25,
+            0.75,
+            0.95,
+            0.99,
+        ]  # ? Ordering is important here!
         cell_data[4:, ...] = flattened_var.quantile(
             q=quantiles_to_compute,
             dim="z",
@@ -156,7 +176,11 @@ class _Aggregations:
             return self._agg_cell_data_single(flattened)
 
         others_shape = tuple([flattened.sizes[dim] for dim in flattened.dims if dim != "z"])
-        cell_data = np.full((len(flattened.data_vars), len(self), *others_shape), np.nan, dtype=np.float32)
+        cell_data = np.full(
+            (len(flattened.data_vars), len(self), *others_shape),
+            np.nan,
+            dtype=np.float32,
+        )
         for i, var in enumerate(flattened.data_vars):
             cell_data[i, ...] = self._agg_cell_data_single(flattened[var])
         # Transform to numpy arrays
@@ -194,7 +218,9 @@ def _check_geom(geobox: odc.geo.geobox.GeoBox, geom: odc.geo.Geometry) -> bool:
 
 
 @stopwatch("Correcting geometries", log=False)
-def _get_corrected_geoms(inp: tuple[Polygon, odc.geo.geobox.GeoBox, str]) -> list[odc.geo.Geometry]:
+def _get_corrected_geoms(
+    inp: tuple[Polygon, odc.geo.geobox.GeoBox, str],
+) -> list[odc.geo.Geometry]:
     geom, gbox, crs = inp
     # cell.geometry is a shapely Polygon
     if crs != "EPSG:4326" or not _crosses_antimeridian(geom):
@@ -440,7 +466,12 @@ def _align_partition(
         others_shape = tuple(
             [raster.sizes[dim] for dim in raster.dims if dim not in ["y", "x", "latitude", "longitude"]]
         )
-        ongrid_shape = (len(grid_partition_gdf), len(raster.data_vars), len(aggregations), *others_shape)
+        ongrid_shape = (
+            len(grid_partition_gdf),
+            len(raster.data_vars),
+            len(aggregations),
+            *others_shape,
+        )
         ongrid = np.full(ongrid_shape, np.nan, dtype=np.float32)
 
         for i, (idx, row) in enumerate(grid_partition_gdf.iterrows()):
@@ -455,7 +486,11 @@ def _align_partition(
 
         cell_ids = grids.convert_cell_ids(grid_partition_gdf)
         dims = ["cell_ids", "variables", "aggregations"]
-        coords = {"cell_ids": cell_ids, "variables": list(raster.data_vars), "aggregations": aggregations.aggnames()}
+        coords = {
+            "cell_ids": cell_ids,
+            "variables": list(raster.data_vars),
+            "aggregations": aggregations.aggnames(),
+        }
         for dim in set(raster.dims) - {"y", "x", "latitude", "longitude"}:
             dims.append(dim)
             coords[dim] = raster.coords[dim]

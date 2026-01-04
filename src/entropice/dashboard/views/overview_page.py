@@ -10,8 +10,16 @@ from stopuhr import stopwatch
 
 from entropice.dashboard.utils.colors import get_palette
 from entropice.dashboard.utils.loaders import load_all_training_results
-from entropice.dashboard.utils.stats import DatasetStatistics, load_all_default_dataset_statistics
-from entropice.utils.types import GridConfig, L2SourceDataset, TargetDataset, grid_configs
+from entropice.dashboard.utils.stats import (
+    DatasetStatistics,
+    load_all_default_dataset_statistics,
+)
+from entropice.utils.types import (
+    GridConfig,
+    L2SourceDataset,
+    TargetDataset,
+    grid_configs,
+)
 
 
 def render_sample_count_overview():
@@ -45,7 +53,12 @@ def render_sample_count_overview():
             target_df = sample_df[sample_df["Target"] == target.replace("darts_", "")]
 
             # Pivot for heatmap: Grid x Task
-            pivot_df = target_df.pivot_table(index="Grid", columns="Task", values="Samples (Coverage)", aggfunc="mean")
+            pivot_df = target_df.pivot_table(
+                index="Grid",
+                columns="Task",
+                values="Samples (Coverage)",
+                aggfunc="mean",
+            )
 
             # Sort index by grid type and level
             sort_order = sample_df[["Grid", "Grid_Level_Sort"]].drop_duplicates().set_index("Grid")
@@ -56,7 +69,11 @@ def render_sample_count_overview():
 
             fig = px.imshow(
                 pivot_df,
-                labels={"x": "Task", "y": "Grid Configuration", "color": "Sample Count"},
+                labels={
+                    "x": "Task",
+                    "y": "Grid Configuration",
+                    "color": "Sample Count",
+                },
                 x=pivot_df.columns,
                 y=pivot_df.index,
                 color_continuous_scale=sample_colors,
@@ -87,7 +104,10 @@ def render_sample_count_overview():
             facet_col="Target",
             barmode="group",
             title="Sample Counts by Grid Configuration and Target Dataset",
-            labels={"Grid": "Grid Configuration", "Samples (Coverage)": "Number of Samples"},
+            labels={
+                "Grid": "Grid Configuration",
+                "Samples (Coverage)": "Number of Samples",
+            },
             color_discrete_sequence=task_colors,
             height=500,
         )
@@ -141,7 +161,10 @@ def render_feature_count_comparison():
             color="Data Source",
             barmode="stack",
             title="Total Features by Data Source Across Grid Configurations",
-            labels={"Grid": "Grid Configuration", "Number of Features": "Number of Features"},
+            labels={
+                "Grid": "Grid Configuration",
+                "Number of Features": "Number of Features",
+            },
             color_discrete_sequence=source_colors,
             text_auto=False,
         )
@@ -162,7 +185,10 @@ def render_feature_count_comparison():
                 y="Inference Cells",
                 color="Grid",
                 title="Inference Cells by Grid Configuration",
-                labels={"Grid": "Grid Configuration", "Inference Cells": "Number of Cells"},
+                labels={
+                    "Grid": "Grid Configuration",
+                    "Inference Cells": "Number of Cells",
+                },
                 color_discrete_sequence=grid_colors,
                 text="Inference Cells",
             )
@@ -177,7 +203,10 @@ def render_feature_count_comparison():
                 y="Total Samples",
                 color="Grid",
                 title="Total Samples by Grid Configuration",
-                labels={"Grid": "Grid Configuration", "Total Samples": "Number of Samples"},
+                labels={
+                    "Grid": "Grid Configuration",
+                    "Total Samples": "Number of Samples",
+                },
                 color_discrete_sequence=grid_colors,
                 text="Total Samples",
             )
@@ -226,7 +255,13 @@ def render_feature_count_comparison():
 
         # Display full comparison table with formatting
         display_df = comparison_df[
-            ["Grid", "Total Features", "Data Sources", "Inference Cells", "Total Samples"]
+            [
+                "Grid",
+                "Total Features",
+                "Data Sources",
+                "Inference Cells",
+                "Total Samples",
+            ]
         ].copy()
 
         # Format numbers with commas
@@ -314,7 +349,11 @@ def render_feature_count_explorer():
         with col2:
             # Calculate minimum cells across all data sources (for inference capability)
             min_cells = min(member_stats.dimensions["cell_ids"] for member_stats in selected_member_stats.values())
-            st.metric("Inference Cells", f"{min_cells:,}", help="Number of union of cells across all data sources")
+            st.metric(
+                "Inference Cells",
+                f"{min_cells:,}",
+                help="Number of union of cells across all data sources",
+            )
         with col3:
             st.metric("Data Sources", len(selected_members))
         with col4:

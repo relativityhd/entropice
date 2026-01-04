@@ -85,7 +85,11 @@ def plot_embedding_heatmap(embedding_array: xr.DataArray) -> alt.Chart:
         .mark_rect()
         .encode(
             x=alt.X("year:O", title="Year"),
-            y=alt.Y("band:O", title="Band", sort=alt.SortField(field="band", order="ascending")),
+            y=alt.Y(
+                "band:O",
+                title="Band",
+                sort=alt.SortField(field="band", order="ascending"),
+            ),
             color=alt.Color(
                 "weight:Q",
                 scale=alt.Scale(scheme="blues"),
@@ -105,7 +109,9 @@ def plot_embedding_heatmap(embedding_array: xr.DataArray) -> alt.Chart:
     return chart
 
 
-def plot_embedding_aggregation_summary(embedding_array: xr.DataArray) -> tuple[alt.Chart, alt.Chart, alt.Chart]:
+def plot_embedding_aggregation_summary(
+    embedding_array: xr.DataArray,
+) -> tuple[alt.Chart, alt.Chart, alt.Chart]:
     """Create bar charts summarizing embedding weights by aggregation, band, and year.
 
     Args:
@@ -345,8 +351,18 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
         by_year = era5_array.mean(dim=dims_to_avg_for_year).to_pandas().abs()
 
         # Create DataFrames
-        df_variable = pd.DataFrame({"dimension": by_variable.index.astype(str), "mean_abs_weight": by_variable.values})
-        df_season = pd.DataFrame({"dimension": by_season.index.astype(str), "mean_abs_weight": by_season.values})
+        df_variable = pd.DataFrame(
+            {
+                "dimension": by_variable.index.astype(str),
+                "mean_abs_weight": by_variable.values,
+            }
+        )
+        df_season = pd.DataFrame(
+            {
+                "dimension": by_season.index.astype(str),
+                "mean_abs_weight": by_season.values,
+            }
+        )
         df_year = pd.DataFrame({"dimension": by_year.index.astype(str), "mean_abs_weight": by_year.values})
 
         # Sort by weight
@@ -358,7 +374,12 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
             alt.Chart(df_variable)
             .mark_bar()
             .encode(
-                y=alt.Y("dimension:N", title="Variable", sort="-x", axis=alt.Axis(labelLimit=300)),
+                y=alt.Y(
+                    "dimension:N",
+                    title="Variable",
+                    sort="-x",
+                    axis=alt.Axis(labelLimit=300),
+                ),
                 x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
                 color=alt.Color(
                     "mean_abs_weight:Q",
@@ -377,7 +398,12 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
             alt.Chart(df_season)
             .mark_bar()
             .encode(
-                y=alt.Y("dimension:N", title="Season", sort="-x", axis=alt.Axis(labelLimit=200)),
+                y=alt.Y(
+                    "dimension:N",
+                    title="Season",
+                    sort="-x",
+                    axis=alt.Axis(labelLimit=200),
+                ),
                 x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
                 color=alt.Color(
                     "mean_abs_weight:Q",
@@ -396,7 +422,12 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
             alt.Chart(df_year)
             .mark_bar()
             .encode(
-                y=alt.Y("dimension:O", title="Year", sort="-x", axis=alt.Axis(labelLimit=200)),
+                y=alt.Y(
+                    "dimension:O",
+                    title="Year",
+                    sort="-x",
+                    axis=alt.Axis(labelLimit=200),
+                ),
                 x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
                 color=alt.Color(
                     "mean_abs_weight:Q",
@@ -418,7 +449,12 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
         by_time = era5_array.mean(dim=dims_to_avg_for_time).to_pandas().abs()
 
         # Create DataFrames, handling potential MultiIndex
-        df_variable = pd.DataFrame({"dimension": by_variable.index.astype(str), "mean_abs_weight": by_variable.values})
+        df_variable = pd.DataFrame(
+            {
+                "dimension": by_variable.index.astype(str),
+                "mean_abs_weight": by_variable.values,
+            }
+        )
         df_time = pd.DataFrame({"dimension": by_time.index.astype(str), "mean_abs_weight": by_time.values})
 
         # Sort by weight
@@ -430,7 +466,12 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
             alt.Chart(df_variable)
             .mark_bar()
             .encode(
-                y=alt.Y("dimension:N", title="Variable", sort="-x", axis=alt.Axis(labelLimit=300)),
+                y=alt.Y(
+                    "dimension:N",
+                    title="Variable",
+                    sort="-x",
+                    axis=alt.Axis(labelLimit=300),
+                ),
                 x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
                 color=alt.Color(
                     "mean_abs_weight:Q",
@@ -449,7 +490,12 @@ def plot_era5_summary(era5_array: xr.DataArray) -> tuple[alt.Chart, ...]:
             alt.Chart(df_time)
             .mark_bar()
             .encode(
-                y=alt.Y("dimension:N", title="Time", sort="-x", axis=alt.Axis(labelLimit=200)),
+                y=alt.Y(
+                    "dimension:N",
+                    title="Time",
+                    sort="-x",
+                    axis=alt.Axis(labelLimit=200),
+                ),
                 x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
                 color=alt.Color(
                     "mean_abs_weight:Q",
@@ -508,7 +554,9 @@ def plot_arcticdem_heatmap(arcticdem_array: xr.DataArray) -> alt.Chart:
     return chart
 
 
-def plot_arcticdem_summary(arcticdem_array: xr.DataArray) -> tuple[alt.Chart, alt.Chart]:
+def plot_arcticdem_summary(
+    arcticdem_array: xr.DataArray,
+) -> tuple[alt.Chart, alt.Chart]:
     """Create bar charts summarizing ArcticDEM weights by variable and aggregation.
 
     Args:
@@ -523,7 +571,12 @@ def plot_arcticdem_summary(arcticdem_array: xr.DataArray) -> tuple[alt.Chart, al
     by_agg = arcticdem_array.mean(dim="variable").to_pandas().abs()
 
     # Create DataFrames, handling potential MultiIndex
-    df_variable = pd.DataFrame({"dimension": by_variable.index.astype(str), "mean_abs_weight": by_variable.values})
+    df_variable = pd.DataFrame(
+        {
+            "dimension": by_variable.index.astype(str),
+            "mean_abs_weight": by_variable.values,
+        }
+    )
     df_agg = pd.DataFrame({"dimension": by_agg.index.astype(str), "mean_abs_weight": by_agg.values})
 
     # Sort by weight
@@ -535,7 +588,12 @@ def plot_arcticdem_summary(arcticdem_array: xr.DataArray) -> tuple[alt.Chart, al
         alt.Chart(df_variable)
         .mark_bar()
         .encode(
-            y=alt.Y("dimension:N", title="Variable", sort="-x", axis=alt.Axis(labelLimit=300)),
+            y=alt.Y(
+                "dimension:N",
+                title="Variable",
+                sort="-x",
+                axis=alt.Axis(labelLimit=300),
+            ),
             x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
             color=alt.Color(
                 "mean_abs_weight:Q",
@@ -554,7 +612,12 @@ def plot_arcticdem_summary(arcticdem_array: xr.DataArray) -> tuple[alt.Chart, al
         alt.Chart(df_agg)
         .mark_bar()
         .encode(
-            y=alt.Y("dimension:N", title="Aggregation", sort="-x", axis=alt.Axis(labelLimit=200)),
+            y=alt.Y(
+                "dimension:N",
+                title="Aggregation",
+                sort="-x",
+                axis=alt.Axis(labelLimit=200),
+            ),
             x=alt.X("mean_abs_weight:Q", title="Mean Absolute Weight"),
             color=alt.Color(
                 "mean_abs_weight:Q",
@@ -665,7 +728,12 @@ def plot_box_assignment_bars(model_state: xr.Dataset, altair_colors: list[str]) 
         alt.Chart(counts)
         .mark_bar()
         .encode(
-            x=alt.X("class:N", title="Class Label", sort=class_order, axis=alt.Axis(labelAngle=-45)),
+            x=alt.X(
+                "class:N",
+                title="Class Label",
+                sort=class_order,
+                axis=alt.Axis(labelAngle=-45),
+            ),
             y=alt.Y("count:Q", title="Number of Boxes"),
             color=alt.Color(
                 "class:N",
@@ -767,7 +835,10 @@ def plot_xgboost_feature_importance(
         .mark_bar()
         .encode(
             y=alt.Y("feature:N", title="Feature", sort="-x", axis=alt.Axis(labelLimit=300)),
-            x=alt.X("importance:Q", title=f"{importance_type.replace('_', ' ').title()} Importance"),
+            x=alt.X(
+                "importance:Q",
+                title=f"{importance_type.replace('_', ' ').title()} Importance",
+            ),
             color=alt.value("steelblue"),
             tooltip=[
                 alt.Tooltip("feature:N", title="Feature"),
@@ -880,7 +951,9 @@ def plot_rf_feature_importance(model_state: xr.Dataset, top_n: int = 20) -> alt.
     return chart
 
 
-def plot_rf_tree_statistics(model_state: xr.Dataset) -> tuple[alt.Chart, alt.Chart, alt.Chart]:
+def plot_rf_tree_statistics(
+    model_state: xr.Dataset,
+) -> tuple[alt.Chart, alt.Chart, alt.Chart]:
     """Plot Random Forest tree statistics.
 
     Args:
@@ -908,7 +981,10 @@ def plot_rf_tree_statistics(model_state: xr.Dataset) -> tuple[alt.Chart, alt.Cha
             x=alt.X("value:Q", bin=alt.Bin(maxbins=20), title="Tree Depth"),
             y=alt.Y("count()", title="Number of Trees"),
             color=alt.value("steelblue"),
-            tooltip=[alt.Tooltip("count()", title="Count"), alt.Tooltip("value:Q", bin=True, title="Depth Range")],
+            tooltip=[
+                alt.Tooltip("count()", title="Count"),
+                alt.Tooltip("value:Q", bin=True, title="Depth Range"),
+            ],
         )
         .properties(width=300, height=200, title="Distribution of Tree Depths")
     )
@@ -921,7 +997,10 @@ def plot_rf_tree_statistics(model_state: xr.Dataset) -> tuple[alt.Chart, alt.Cha
             x=alt.X("value:Q", bin=alt.Bin(maxbins=20), title="Number of Leaves"),
             y=alt.Y("count()", title="Number of Trees"),
             color=alt.value("forestgreen"),
-            tooltip=[alt.Tooltip("count()", title="Count"), alt.Tooltip("value:Q", bin=True, title="Leaves Range")],
+            tooltip=[
+                alt.Tooltip("count()", title="Count"),
+                alt.Tooltip("value:Q", bin=True, title="Leaves Range"),
+            ],
         )
         .properties(width=300, height=200, title="Distribution of Leaf Counts")
     )
@@ -934,7 +1013,10 @@ def plot_rf_tree_statistics(model_state: xr.Dataset) -> tuple[alt.Chart, alt.Cha
             x=alt.X("value:Q", bin=alt.Bin(maxbins=20), title="Number of Nodes"),
             y=alt.Y("count()", title="Number of Trees"),
             color=alt.value("darkorange"),
-            tooltip=[alt.Tooltip("count()", title="Count"), alt.Tooltip("value:Q", bin=True, title="Nodes Range")],
+            tooltip=[
+                alt.Tooltip("count()", title="Count"),
+                alt.Tooltip("value:Q", bin=True, title="Nodes Range"),
+            ],
         )
         .properties(width=300, height=200, title="Distribution of Node Counts")
     )
