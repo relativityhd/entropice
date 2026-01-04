@@ -16,7 +16,7 @@ import hashlib
 import json
 from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
-from functools import cached_property, lru_cache
+from functools import cached_property
 from typing import Literal, TypedDict
 
 import cupy as cp
@@ -32,6 +32,7 @@ from sklearn import set_config
 from sklearn.model_selection import train_test_split
 
 import entropice.utils.paths
+from entropice.utils.types import Grid, L2SourceDataset, TargetDataset, Task
 
 traceback.install()
 pretty.install()
@@ -39,6 +40,27 @@ pretty.install()
 set_config(array_api_dispatch=True)
 
 sns.set_theme("talk", "whitegrid")
+
+
+covcol: dict[TargetDataset, str] = {
+    "darts_rts": "darts_has_coverage",
+    "darts_mllabels": "dartsml_has_coverage",
+}
+
+taskcol: dict[Task, dict[TargetDataset, str]] = {
+    "binary": {
+        "darts_rts": "darts_has_rts",
+        "darts_mllabels": "dartsml_has_rts",
+    },
+    "count": {
+        "darts_rts": "darts_rts_count",
+        "darts_mllabels": "dartsml_rts_count",
+    },
+    "density": {
+        "darts_rts": "darts_rts_density",
+        "darts_mllabels": "dartsml_rts_density",
+    },
+}
 
 
 def _get_era5_tempus(df: pd.DataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]):
@@ -51,10 +73,6 @@ def _get_era5_tempus(df: pd.DataFrame, temporal: Literal["yearly", "seasonal", "
     elif temporal == "shoulder":
         shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
         return time_index.month.map(lambda x: shoulder_seasons.get(x)).str.cat(time_index.year.astype(str), sep="_")
-
-
-type L2Dataset = Literal["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
-type Task = Literal["binary", "count", "density"]
 
 
 def bin_values(
@@ -144,7 +162,7 @@ class DatasetInputs:
 
 @dataclass(frozen=True)
 class CategoricalTrainingDataset:
-    dataset: pd.DataFrame
+    dataset: gpd.GeoDataFrame
     X: DatasetInputs
     y: DatasetLabels
     z: pd.Series
@@ -162,12 +180,12 @@ class DatasetStats(TypedDict):
 
 
 @cyclopts.Parameter("*")
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class DatasetEnsemble:
-    grid: Literal["hex", "healpix"]
+    grid: Grid
     level: int
     target: Literal["darts_rts", "darts_mllabels"]
-    members: list[L2Dataset] = field(
+    members: list[L2SourceDataset] = field(
         default_factory=lambda: ["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
     )
     dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
@@ -186,19 +204,12 @@ class DatasetEnsemble:
 
     @property
     def covcol(self) -> str:
-        return "dartsml_has_coverage" if self.target == "darts_mllabels" else "darts_has_coverage"
+        return covcol[self.target]
 
     def taskcol(self, task: Task) -> str:
-        if task == "binary":
-            return "dartsml_has_rts" if self.target == "darts_mllabels" else "darts_has_rts"
-        elif task == "count":
-            return "dartsml_rts_count" if self.target == "darts_mllabels" else "darts_rts_count"
-        elif task == "density":
-            return "dartsml_rts_density" if self.target == "darts_mllabels" else "darts_rts_density"
-        else:
-            raise ValueError(f"Invalid task: {task}")
+        return taskcol[task][self.target]
 
-    def _read_member(self, member: L2Dataset, targets: gpd.GeoDataFrame, lazy: bool = False) -> xr.Dataset:
+    def _read_member(self, member: L2SourceDataset, targets: gpd.GeoDataFrame, lazy: bool = False) -> xr.Dataset:
         if member == "AlphaEarth":
             store = entropice.utils.paths.get_embeddings_store(grid=self.grid, level=self.level)
         elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
@@ -340,8 +351,9 @@ class DatasetEnsemble:
 
         print(f"=== Total number of features in dataset: {stats['total_features']}")
 
-    @lru_cache(maxsize=1)
-    def create(self, filter_target_col: str | None = None, cache_mode: Literal["n", "o", "r"] = "r") -> pd.DataFrame:
+    def create(
+        self, filter_target_col: str | None = None, cache_mode: Literal["n", "o", "r"] = "r"
+    ) -> gpd.GeoDataFrame:
         # n: no cache, o: overwrite cache, r: read cache if exists
         cache_file = entropice.utils.paths.get_dataset_cache(self.id(), subset=filter_target_col)
         if cache_mode == "r" and cache_file.exists():
@@ -425,26 +437,14 @@ class DatasetEnsemble:
                     print(f"Saved dataset to cache at {cache_file}.")
                 yield dataset
 
-    def create_cat_training_dataset(
-        self, task: Task, device: Literal["cpu", "cuda", "torch"]
+    def _cat_and_split(
+        self, dataset: gpd.GeoDataFrame, task: Task, device: Literal["cpu", "cuda", "torch"]
     ) -> CategoricalTrainingDataset:
-        """Create a categorical dataset for training.
-
-        Args:
-            task (Task): Task type.
-            device (Literal["cpu", "cuda", "torch"]): Device to load tensors onto.
-
-        Returns:
-            CategoricalTrainingDataset: The prepared categorical training dataset.
-
-        """
-        covcol = "dartsml_has_coverage" if self.target == "darts_mllabels" else "darts_has_coverage"
-        dataset = self.create(filter_target_col=covcol)
         taskcol = self.taskcol(task)
 
         valid_labels = dataset[taskcol].notna()
 
-        cols_to_drop = {"geometry", taskcol, covcol}
+        cols_to_drop = {"geometry", taskcol, self.covcol}
         cols_to_drop |= {
             col
             for col in dataset.columns
@@ -505,3 +505,19 @@ class DatasetEnsemble:
             z=model_labels,
             split=split,
         )
+
+    def create_cat_training_dataset(
+        self, task: Task, device: Literal["cpu", "cuda", "torch"]
+    ) -> CategoricalTrainingDataset:
+        """Create a categorical dataset for training.
+
+        Args:
+            task (Task): Task type.
+            device (Literal["cpu", "cuda", "torch"]): Device to load tensors onto.
+
+        Returns:
+            CategoricalTrainingDataset: The prepared categorical training dataset.
+
+        """
+        dataset = self.create(filter_target_col=self.covcol)
+        return self._cat_and_split(dataset, task, device)

@@ -3,7 +3,6 @@
 import streamlit as st
 import xarray as xr
 
-from entropice.dashboard.plots.colors import generate_unified_colormap
 from entropice.dashboard.plots.model_state import (
     plot_arcticdem_heatmap,
     plot_arcticdem_summary,
@@ -17,6 +16,7 @@ from entropice.dashboard.plots.model_state import (
     plot_era5_time_heatmap,
     plot_top_features,
 )
+from entropice.dashboard.utils.colors import generate_unified_colormap
 from entropice.dashboard.utils.data import (
     extract_arcticdem_features,
     extract_common_features,

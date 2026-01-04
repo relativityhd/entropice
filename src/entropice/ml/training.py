@@ -2,7 +2,6 @@
 
 import pickle
 from dataclasses import asdict, dataclass
-from typing import Literal
 
 import cupy as cp
 import cyclopts
@@ -23,6 +22,7 @@ from xgboost.sklearn import XGBClassifier
 from entropice.ml.dataset import DatasetEnsemble
 from entropice.ml.inference import predict_proba
 from entropice.utils.paths import get_cv_results_dir
+from entropice.utils.types import Model, Task
 
 traceback.install()
 pretty.install()
@@ -50,12 +50,20 @@ _metrics = {
 
 
 @cyclopts.Parameter("*")
-@dataclass
+@dataclass(frozen=True, kw_only=True)
 class CVSettings:
     n_iter: int = 2000
     robust: bool = False
-    task: Literal["binary", "count", "density"] = "binary"
-    model: Literal["espa", "xgboost", "rf", "knn"] = "espa"
+    task: Task = "binary"
+    model: Model = "espa"
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrainingSettings(DatasetEnsemble, CVSettings):
+    param_grid: dict
+    cv_splits: int
+    metrics: list[str]
+    classes: list[str]
 
 
 def _create_clf(
@@ -141,7 +149,7 @@ def random_cv(
     """Perform random cross-validation on the training dataset.
 
     Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
+        grid (Grid): The grid type to use.
         level (int): The grid level to use.
         n_iter (int, optional): Number of parameter settings that are sampled. Defaults to 2000.
         robust (bool, optional): Whether to use robust training. Defaults to False.
@@ -202,18 +210,18 @@ def random_cv(
     # Store the search settings
     # First convert the param_grid distributions to a serializable format
     param_grid_serializable = _serialize_param_grid(param_grid)
-    combined_settings = {
+    combined_settings = TrainingSettings(
         **asdict(settings),
         **asdict(dataset_ensemble),
-        "param_grid": param_grid_serializable,
-        "cv_splits": cv.get_n_splits(),
-        "metrics": metrics,
-        "classes": training_data.y.labels,
-    }
+        param_grid=param_grid_serializable,
+        cv_splits=cv.get_n_splits(),
+        metrics=metrics,
+        classes=training_data.y.labels,
+    )
     settings_file = results_dir / "search_settings.toml"
     print(f"Storing search settings to {settings_file}")
     with open(settings_file, "w") as f:
-        toml.dump({"settings": combined_settings}, f)
+        toml.dump({"settings": asdict(combined_settings)}, f)
 
     # Store the best estimator model
     best_model_file = results_dir / "best_estimator_model.pkl"

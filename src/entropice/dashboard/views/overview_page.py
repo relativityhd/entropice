@@ -8,16 +8,17 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from entropice.dashboard.plots.colors import get_palette
-from entropice.dashboard.utils.data import load_all_training_results
+from entropice.dashboard.utils.colors import get_palette
+from entropice.dashboard.utils.loaders import load_all_training_results
 from entropice.ml.dataset import DatasetEnsemble
+from entropice.utils.types import Grid, TargetDataset, Task
 
 
 # Type definitions for dataset statistics
 class GridConfig(TypedDict):
     """Grid configuration specification with metadata."""
 
-    grid: str
+    grid: Grid
     level: int
     grid_name: str
     grid_sort_key: str
@@ -116,7 +117,7 @@ def load_dataset_analysis_data() -> DatasetAnalysisCache:
     Results are cached to avoid redundant computations across different tabs.
     """
     # Define all possible grid configurations
-    grid_configs_raw = [
+    grid_configs_raw: list[tuple[Grid, int]] = [
         ("hex", 3),
         ("hex", 4),
         ("hex", 5),
@@ -144,8 +145,8 @@ def load_dataset_analysis_data() -> DatasetAnalysisCache:
 
     # Compute sample counts
     sample_counts: list[SampleCountData] = []
-    target_datasets = ["darts_rts", "darts_mllabels"]
-    tasks = ["binary", "count", "density"]
+    target_datasets: list[TargetDataset] = ["darts_rts", "darts_mllabels"]
+    tasks: list[Task] = ["binary", "count", "density"]
 
     for grid_config in grid_configs:
         for target in target_datasets:
@@ -810,25 +811,32 @@ def render_experiment_results(training_results):
 
 def render_overview_page():
     """Render the Overview page of the dashboard."""
-    st.title("🏡 Training Results Overview")
+    st.title("🏡 Entropice Overview")
+    st.markdown(
+        """
+        Welcome to the Entropice Dashboard! This overview page provides a summary of your
+        training experiments and dataset analyses.
 
+        Use the sections below to explore training results, dataset sample counts,
+        and feature configurations.
+        """
+    )
     # Load training results
     training_results = load_all_training_results()
 
     if not training_results:
         st.warning("No training results found. Please run some training experiments first.")
-        return
+    else:
+        st.write(f"Found **{len(training_results)}** training result(s)")
 
-    st.write(f"Found **{len(training_results)}** training result(s)")
+        st.divider()
 
-    st.divider()
+        # Render training results sections
+        render_training_results_summary(training_results)
 
-    # Render training results sections
-    render_training_results_summary(training_results)
+        st.divider()
 
-    st.divider()
-
-    render_experiment_results(training_results)
+        render_experiment_results(training_results)
 
     st.divider()
 

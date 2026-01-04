@@ -7,7 +7,7 @@ import pydeck as pdk
 import streamlit as st
 from shapely.geometry import shape
 
-from entropice.dashboard.plots.colors import get_palette
+from entropice.dashboard.utils.colors import get_palette
 from entropice.dashboard.utils.data import TrainingResult
 
 

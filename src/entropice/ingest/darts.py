@@ -6,8 +6,6 @@ Author: Tobias Hölzer
 Date: October 2025
 """
 
-from typing import Literal
-
 import cyclopts
 import geopandas as gpd
 import pandas as pd
@@ -17,6 +15,7 @@ from stopuhr import stopwatch
 
 from entropice.spatial import grids
 from entropice.utils.paths import darts_ml_training_labels_repo, dartsl2_cov_file, dartsl2_file, get_darts_rts_file
+from entropice.utils.types import Grid
 
 traceback.install()
 pretty.install()
@@ -25,11 +24,11 @@ cli = cyclopts.App(name="darts-rts")
 
 
 @cli.command()
-def extract_darts_rts(grid: Literal["hex", "healpix"], level: int):
+def extract_darts_rts(grid: Grid, level: int):
     """Extract RTS labels from DARTS dataset.
 
     Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
+        grid (Grid): The grid type to use.
         level (int): The grid level to use.
 
     """
@@ -91,7 +90,7 @@ def extract_darts_rts(grid: Literal["hex", "healpix"], level: int):
 
 
 @cli.command()
-def extract_darts_mllabels(grid: Literal["hex", "healpix"], level: int):
+def extract_darts_mllabels(grid: Grid, level: int):
     with stopwatch("Load data"):
         grid_gdf = grids.open(grid, level)
         darts_mllabels = (

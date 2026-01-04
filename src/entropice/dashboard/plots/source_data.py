@@ -10,7 +10,7 @@ import streamlit as st
 import xarray as xr
 from shapely.geometry import shape
 
-from entropice.dashboard.plots.colors import get_cmap
+from entropice.dashboard.utils.colors import get_cmap
 
 # TODO: Rename "Aggregation" to "Pixel-to-cell Aggregation" to differantiate from temporal aggregations
 

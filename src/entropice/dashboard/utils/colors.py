@@ -132,7 +132,7 @@ def generate_unified_colormap(settings: dict) -> tuple[mcolors.ListedColormap, m
         cmap = plt.get_cmap("viridis")
         # Sample colors evenly across the colormap
         indices = np.linspace(0.1, 0.9, n_classes)  # Avoid extreme ends
-        base_colors = [mcolors.rgb2hex(cmap(idx)[:3]) for idx in indices]
+        base_colors = [mcolors.rgb2hex(cmap(idx).tolist()[:3]) for idx in indices]
 
     # Create matplotlib colormap (for ultraplot and geopandas)
     matplotlib_cmap = mcolors.ListedColormap(base_colors)

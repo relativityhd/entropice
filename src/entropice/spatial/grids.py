@@ -5,7 +5,6 @@ Date: 09. June 2025
 """
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from typing import Literal
 
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
@@ -26,16 +25,17 @@ from stopuhr import stopwatch
 from xdggs.healpix import HealpixInfo
 
 from entropice.utils.paths import get_grid_file, get_grid_viz_file, watermask_file
+from entropice.utils.types import Grid
 
 traceback.install()
 pretty.install()
 
 
-def open(grid: Literal["hex", "healpix"], level: int):
+def open(grid: Grid, level: int):
     """Open a saved grid from parquet file.
 
     Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
+        grid (Grid): The grid type to use.
         level (int): The grid level to use.
 
     Returns:
@@ -47,11 +47,11 @@ def open(grid: Literal["hex", "healpix"], level: int):
     return grid
 
 
-def get_cell_ids(grid: Literal["hex", "healpix"], level: int):
+def get_cell_ids(grid: Grid, level: int):
     """Get the cell IDs of a saved grid.
 
     Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
+        grid (Grid): The grid type to use.
         level (int): The grid level to use.
 
     Returns:
@@ -292,7 +292,7 @@ def vizualize_grid(data: gpd.GeoDataFrame, grid: str, level: int) -> plt.Figure:
     return fig
 
 
-def cli(grid: Literal["hex", "healpix"], level: int):
+def cli(grid: Grid, level: int):
     """CLI entry point."""
     print(f"Creating {grid} grid at level {level}...")
     if grid == "hex":

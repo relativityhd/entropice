@@ -2,7 +2,6 @@ import datetime
 import multiprocessing as mp
 from dataclasses import dataclass
 from math import ceil
-from typing import Literal
 
 import cupy as cp
 import cupy_xarray
@@ -32,6 +31,7 @@ from entropice.spatial import grids, watermask
 from entropice.spatial.aggregators import _Aggregations, aggregate_raster_into_grid
 from entropice.utils import codecs
 from entropice.utils.paths import get_arcticdem_stores
+from entropice.utils.types import Grid
 
 traceback.install(show_locals=True, suppress=[cyclopts])
 pretty.install()
@@ -330,7 +330,7 @@ def _open_adem():
 
 
 @cli.command()
-def aggregate(grid: Literal["hex", "healpix"], level: int, concurrent_partitions: int = 20):
+def aggregate(grid: Grid, level: int, concurrent_partitions: int = 20):
     mp.set_start_method("forkserver", force=True)
     with (
         dd.LocalCluster(n_workers=1, threads_per_worker=32, memory_limit="20GB") as cluster,

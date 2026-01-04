@@ -1,147 +1,4 @@
-"""Data utilities for Entropice dashboard."""
-
-from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
-
-import antimeridian
-import pandas as pd
-import streamlit as st
-import toml
 import xarray as xr
-from shapely.geometry import shape
-
-import entropice.utils.paths
-from entropice.ml.dataset import CategoricalTrainingDataset, DatasetEnsemble
-
-
-@dataclass
-class TrainingResult:
-    """Simple wrapper of training result data."""
-
-    name: str
-    path: Path
-    settings: dict
-    results: pd.DataFrame
-    created_at: float
-
-    def get_display_name(self, format_type: str = "task_first") -> str:
-        """Get formatted display name for the training result.
-
-        Args:
-            format_type: Either 'task_first' (for training analysis) or 'model_first' (for model state)
-
-        Returns:
-            Formatted name string
-
-        """
-        task = self.settings.get("task", "Unknown").capitalize()
-        model = self.settings.get("model", "Unknown").upper()
-        grid = self.settings.get("grid", "Unknown").capitalize()
-        level = self.settings.get("level", "Unknown")
-        timestamp = datetime.fromtimestamp(self.created_at).strftime("%Y-%m-%d %H:%M")
-
-        if format_type == "model_first":
-            return f"{model} - {task} - {grid}-{level} ({timestamp})"
-        else:  # task_first
-            return f"{task} - {model} - {grid}-{level} ({timestamp})"
-
-    @classmethod
-    def from_path(cls, result_path: Path) -> "TrainingResult":
-        """Load a TrainingResult from a given result directory path."""
-        result_file = result_path / "search_results.parquet"
-        preds_file = result_path / "predicted_probabilities.parquet"
-        settings_file = result_path / "search_settings.toml"
-        if not all([result_file.exists(), preds_file.exists(), settings_file.exists()]):
-            raise FileNotFoundError(f"Missing required files in {result_path}")
-
-        created_at = result_path.stat().st_ctime
-        settings = toml.load(settings_file)["settings"]
-        results = pd.read_parquet(result_file)
-
-        # Name should be "task model grid-level (created_at)"
-        model = settings.get("model", "Unknown").upper()
-        name = (
-            f"{settings.get('task', 'Unknown').capitalize()} -"
-            f" {model} -"
-            f" {settings.get('grid', 'Unknown').capitalize()}-{settings.get('level', 'Unknown')}"
-            f" ({datetime.fromtimestamp(created_at).strftime('%Y-%m-%d %H:%M')})"
-        )
-
-        return cls(
-            name=name,
-            path=result_path,
-            settings=settings,
-            results=results,
-            created_at=created_at,
-        )
-
-
-def _fix_hex_geometry(geom):
-    """Fix hexagon geometry crossing the antimeridian."""
-    try:
-        return shape(antimeridian.fix_shape(geom))
-    except ValueError as e:
-        st.error(f"Error fixing geometry: {e}")
-        return geom
-
-
-@st.cache_data
-def load_all_training_results() -> list[TrainingResult]:
-    """Load all training results from the results directory."""
-    results_dir = entropice.utils.paths.RESULTS_DIR
-    training_results: list[TrainingResult] = []
-    for result_path in results_dir.iterdir():
-        if not result_path.is_dir():
-            continue
-
-        try:
-            training_result = TrainingResult.from_path(result_path)
-            training_results.append(training_result)
-        except FileNotFoundError:
-            continue
-
-    # Sort by creation time (most recent first)
-    training_results.sort(key=lambda tr: tr.created_at, reverse=True)
-    return training_results
-
-
-@st.cache_data
-def load_all_training_data(e: DatasetEnsemble) -> dict[str, CategoricalTrainingDataset]:
-    """Load training data for all three tasks.
-
-    Args:
-        e: DatasetEnsemble object.
-
-    Returns:
-        Dictionary with keys 'binary', 'count', 'density' and CategoricalTrainingDataset values.
-
-    """
-    return {
-        "binary": e.create_cat_training_dataset("binary", device="cpu"),
-        "count": e.create_cat_training_dataset("count", device="cpu"),
-        "density": e.create_cat_training_dataset("density", device="cpu"),
-    }
-
-
-@st.cache_data
-def load_source_data(e: DatasetEnsemble, source: str):
-    """Load raw data from a specific source (AlphaEarth, ArcticDEM, or ERA5).
-
-    Args:
-        e: DatasetEnsemble object.
-        source: One of 'AlphaEarth', 'ArcticDEM', 'ERA5-yearly', 'ERA5-seasonal', 'ERA5-shoulder'.
-
-    Returns:
-        xarray.Dataset with the raw data for the specified source.
-
-    """
-    targets = e._read_target()
-
-    # Load the member data lazily to get metadata
-    ds = e._read_member(source, targets, lazy=False)
-
-    return ds, targets
 
 
 def _get_feature_importance_array(model_state: xr.Dataset, importance_type: str = "feature_weights") -> xr.DataArray:
@@ -203,7 +60,7 @@ def extract_embedding_features(
         band=("feature", [f.split("_")[2] for f in embedding_features]),
         year=("feature", [f.split("_")[3] for f in embedding_features]),
     )
-    embedding_feature_array = embedding_feature_array.set_index(feature=["agg", "band", "year"]).unstack("feature")  # noqa: PD010
+    embedding_feature_array = embedding_feature_array.set_index(feature=["agg", "band", "year"]).unstack("feature")
     return embedding_feature_array
 
 
@@ -419,9 +276,9 @@ def extract_era5_features(
             era5_features_array = era5_features_array.assign_coords(
                 agg=("feature", [_extract_agg_name(f) or "none" for f in era5_features]),
             )
-            era5_features_array = era5_features_array.set_index(feature=["variable", "time", "agg"]).unstack("feature")  # noqa: PD010
+            era5_features_array = era5_features_array.set_index(feature=["variable", "time", "agg"]).unstack("feature")
         else:
-            era5_features_array = era5_features_array.set_index(feature=["variable", "time"]).unstack("feature")  # noqa: PD010
+            era5_features_array = era5_features_array.set_index(feature=["variable", "time"]).unstack("feature")
 
     return era5_features_array
 
@@ -472,7 +329,7 @@ def extract_arcticdem_features(
         variable=("feature", [_extract_var_name(f) for f in arcticdem_features]),
         agg=("feature", [_extract_agg_name(f) for f in arcticdem_features]),
     )
-    arcticdem_feature_array = arcticdem_feature_array.set_index(feature=["variable", "agg"]).unstack("feature")  # noqa: PD010
+    arcticdem_feature_array = arcticdem_feature_array.set_index(feature=["variable", "agg"]).unstack("feature")
     return arcticdem_feature_array
 
 
@@ -503,16 +360,3 @@ def extract_common_features(model_state: xr.Dataset, importance_type: str = "fea
     # Extract the feature importance for common features
     common_feature_array = importance_array.sel(feature=common_features)
     return common_feature_array
-
-
-def get_members_from_settings(settings: dict) -> list[str]:
-    """Extract the list of dataset members used in training from settings.
-
-    Args:
-        settings: Training settings dictionary.
-
-    Returns:
-        List of member dataset names (e.g., ['AlphaEarth', 'ERA5-yearly', 'ERA5-seasonal']).
-
-    """
-    return settings.get("members", [])

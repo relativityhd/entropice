@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import Literal
 
+from entropice.utils.types import Grid, Task
+
 DATA_DIR = (
     Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None) or "data").resolve() / "entropice"
 )
@@ -42,23 +44,23 @@ dartsl2_cov_file = RTS_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.par
 darts_ml_training_labels_repo = RTS_LABELS_DIR / "ML_training_labels" / "retrogressive_thaw_slumps"
 
 
-def _get_gridname(grid: Literal["hex", "healpix"], level: int) -> str:
+def _get_gridname(grid: Grid, level: int) -> str:
     return f"permafrost_{grid}{level}"
 
 
-def get_grid_file(grid: Literal["hex", "healpix"], level: int) -> Path:
+def get_grid_file(grid: Grid, level: int) -> Path:
     gridname = _get_gridname(grid, level)
     gridfile = GRIDS_DIR / f"{gridname}_grid.parquet"
     return gridfile
 
 
-def get_grid_viz_file(grid: Literal["hex", "healpix"], level: int) -> Path:
+def get_grid_viz_file(grid: Grid, level: int) -> Path:
     gridname = _get_gridname(grid, level)
     vizfile = FIGURES_DIR / f"{gridname}_grid.png"
     return vizfile
 
 
-def get_darts_rts_file(grid: Literal["hex", "healpix"], level: int, labels: bool = False) -> Path:
+def get_darts_rts_file(grid: Grid, level: int, labels: bool = False) -> Path:
     gridname = _get_gridname(grid, level)
     if labels:
         rtsfile = RTS_LABELS_DIR / f"{gridname}_darts-mllabels.parquet"
@@ -67,13 +69,13 @@ def get_darts_rts_file(grid: Literal["hex", "healpix"], level: int, labels: bool
     return rtsfile
 
 
-def get_annual_embeddings_file(grid: Literal["hex", "healpix"], level: int, year: int) -> Path:
+def get_annual_embeddings_file(grid: Grid, level: int, year: int) -> Path:
     gridname = _get_gridname(grid, level)
     embfile = EMBEDDINGS_DIR / f"{gridname}_embeddings-{year}.parquet"
     return embfile
 
 
-def get_embeddings_store(grid: Literal["hex", "healpix"], level: int) -> Path:
+def get_embeddings_store(grid: Grid, level: int) -> Path:
     gridname = _get_gridname(grid, level)
     embstore = EMBEDDINGS_DIR / f"{gridname}_embeddings.zarr"
     return embstore
@@ -81,9 +83,9 @@ def get_embeddings_store(grid: Literal["hex", "healpix"], level: int) -> Path:
 
 def get_era5_stores(
     agg: Literal["daily", "monthly", "summer", "winter", "yearly", "seasonal", "shoulder"] = "daily",
-    grid: Literal["hex", "healpix"] | None = None,
+    grid: Grid | None = None,
     level: int | None = None,
-):
+) -> Path:
     if grid is None or level is None:
         (ERA5_DIR / "intermediate").mkdir(parents=True, exist_ok=True)
         return ERA5_DIR / "intermediate" / f"{agg}_climate.zarr"
@@ -94,9 +96,9 @@ def get_era5_stores(
 
 
 def get_arcticdem_stores(
-    grid: Literal["hex", "healpix"] | None = None,
+    grid: Grid | None = None,
     level: int | None = None,
-):
+) -> Path:
     if grid is None or level is None:
         return DATA_DIR / "arcticdem32m.icechunk.zarr"
     gridname = _get_gridname(grid, level)
@@ -104,7 +106,7 @@ def get_arcticdem_stores(
     return aligned_path
 
 
-def get_train_dataset_file(grid: Literal["hex", "healpix"], level: int) -> Path:
+def get_train_dataset_file(grid: Grid, level: int) -> Path:
     gridname = _get_gridname(grid, level)
     dataset_file = TRAINING_DIR / f"{gridname}_train_dataset.parquet"
     return dataset_file
@@ -122,9 +124,9 @@ def get_dataset_cache(eid: str, subset: str | None = None, batch: tuple[int, int
 
 def get_cv_results_dir(
     name: str,
-    grid: Literal["hex", "healpix"],
+    grid: Grid,
     level: int,
-    task: Literal["binary", "count", "density"],
+    task: Task,
 ) -> Path:
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")

@@ -11,11 +11,11 @@ Pages:
 
 import streamlit as st
 
-from entropice.dashboard.inference_page import render_inference_page
-from entropice.dashboard.model_state_page import render_model_state_page
-from entropice.dashboard.overview_page import render_overview_page
-from entropice.dashboard.training_analysis_page import render_training_analysis_page
-from entropice.dashboard.training_data_page import render_training_data_page
+from entropice.dashboard.views.inference_page import render_inference_page
+from entropice.dashboard.views.model_state_page import render_model_state_page
+from entropice.dashboard.views.overview_page import render_overview_page
+from entropice.dashboard.views.training_analysis_page import render_training_analysis_page
+from entropice.dashboard.views.training_data_page import render_training_data_page
 
 
 def main():

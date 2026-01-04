@@ -33,6 +33,7 @@ from stopuhr import stopwatch
 from xdggs.healpix import HealpixInfo
 
 from entropice.spatial import grids
+from entropice.utils.types import Grid
 
 
 @dataclass(frozen=True)
@@ -585,7 +586,7 @@ def aggregate_raster_into_grid(
     raster: xr.Dataset | Callable[[], xr.Dataset],
     grid_gdf: gpd.GeoDataFrame | list[gpd.GeoDataFrame],
     aggregations: _Aggregations | Literal["interpolate"],
-    grid: Literal["hex", "healpix"],
+    grid: Grid,
     level: int,
     n_partitions: int | None = 20,
     concurrent_partitions: int = 5,
@@ -599,7 +600,7 @@ def aggregate_raster_into_grid(
             If a list of GeoDataFrames is provided, each will be processed as a separate partition.
             No further partitioning will be done and the n_partitions argument will be ignored.
         aggregations (_Aggregations | Literal["interpolate"]): The aggregations to perform.
-        grid (Literal["hex", "healpix"]): The type of grid to use.
+        grid (Grid): The type of grid to use.
         level (int): The level of the grid.
         n_partitions (int | None, optional): Number of partitions to divide the grid into. Defaults to 20.
         concurrent_partitions (int, optional): Maximum number of worker processes when processing partitions.

@@ -6,7 +6,6 @@ Date: October 2025
 
 import warnings
 from collections.abc import Generator
-from typing import Literal
 
 import cudf
 import cuml.cluster
@@ -25,6 +24,7 @@ from rich.progress import track
 from entropice.spatial import grids
 from entropice.utils import codecs
 from entropice.utils.paths import get_annual_embeddings_file, get_embeddings_store
+from entropice.utils.types import Grid
 
 # Filter out the GeoDataFrame.swapaxes deprecation warning
 warnings.filterwarnings("ignore", message=".*GeoDataFrame.swapaxes.*", category=FutureWarning)
@@ -55,11 +55,11 @@ def _batch_grid(grid_gdf: gpd.GeoDataFrame, n_partitions: int) -> Generator[pd.D
 
 
 @cli.command()
-def download(grid: Literal["hex", "healpix"], level: int):
+def download(grid: Grid, level: int):
     """Extract satellite embeddings from Google Earth Engine and map them to a grid.
 
     Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
+        grid (Grid): The grid type to use.
         level (int): The grid level to use.
 
     """
@@ -126,11 +126,11 @@ def download(grid: Literal["hex", "healpix"], level: int):
 
 
 @cli.command()
-def combine_to_zarr(grid: Literal["hex", "healpix"], level: int):
+def combine_to_zarr(grid: Grid, level: int):
     """Combine yearly embeddings parquet files into a single zarr store.
 
     Args:
-        grid (Literal["hex", "healpix"]): The grid type to use.
+        grid (Grid): The grid type to use.
         level (int): The grid level to use.
 
     """

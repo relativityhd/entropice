@@ -101,6 +101,7 @@ from entropice.spatial.aggregators import _Aggregations, aggregate_raster_into_g
 from entropice.spatial.xvec import to_xvec
 from entropice.utils import codecs
 from entropice.utils.paths import FIGURES_DIR, get_era5_stores
+from entropice.utils.types import Grid
 
 traceback.install(show_locals=True, suppress=[cyclopts, xr, pd, cProfile])
 pretty.install()
@@ -579,7 +580,7 @@ def enrich(n_workers: int = 10, monthly: bool = True, yearly: bool = True, daily
 
 @cli.command
 def viz(
-    grid: Literal["hex", "healpix"] | None = None,
+    grid: Grid | None = None,
     level: int | None = None,
     agg: Literal["daily", "monthly", "yearly", "summer", "winter", "seasonal", "shoulder"] = "monthly",
     high_qual: bool = False,
@@ -587,7 +588,7 @@ def viz(
     """Visualize a small overview of ERA5 variables for a given aggregation.
 
     Args:
-        grid (Literal["hex", "healpix"], optional): Grid type for spatial representation.
+        grid (Grid, optional): Grid type for spatial representation.
             If provided along with level, the ERA5 data will be decoded onto the specified grid.
         level (int, optional): Level of the grid for spatial representation.
             If provided along with grid, the ERA5 data will be decoded onto the specified grid.
@@ -653,7 +654,7 @@ def _correct_longs(ds: xr.Dataset) -> xr.Dataset:
 
 @cli.command
 def spatial_agg(
-    grid: Literal["hex", "healpix"],
+    grid: Grid,
     level: int,
     concurrent_partitions: int = 20,
 ):

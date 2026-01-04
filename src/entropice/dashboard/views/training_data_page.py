@@ -15,7 +15,7 @@ from entropice.dashboard.plots.source_data import (
     render_era5_plots,
 )
 from entropice.dashboard.plots.training_data import render_all_distribution_histograms, render_spatial_map
-from entropice.dashboard.utils.data import load_all_training_data, load_source_data
+from entropice.dashboard.utils.loaders import load_all_training_data, load_source_data
 from entropice.ml.dataset import DatasetEnsemble
 from entropice.spatial import grids
 
@@ -60,21 +60,12 @@ def render_training_data_page():
         # Members selection
         st.subheader("Dataset Members")
 
-        # Check if AlphaEarth should be disabled
-        disable_alphaearth = (grid == "healpix" and level == 10) or (grid == "hex" and level == 6)
-
         all_members = ["AlphaEarth", "ArcticDEM", "ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]
         selected_members = []
 
         for member in all_members:
-            if member == "AlphaEarth" and disable_alphaearth:
-                # Show disabled checkbox with explanation
-                st.checkbox(
-                    member, value=False, disabled=True, help=f"AlphaEarth is not available for {grid} level {level}"
-                )
-            else:
-                if st.checkbox(member, value=True, help=f"Include {member} in the dataset"):
-                    selected_members.append(member)
+            if st.checkbox(member, value=True, help=f"Include {member} in the dataset"):
+                selected_members.append(member)
 
         # Form submit button
         load_button = st.form_submit_button(
