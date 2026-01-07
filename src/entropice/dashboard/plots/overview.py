@@ -48,50 +48,78 @@ def create_sample_count_heatmap(
 
 def create_sample_count_bar_chart(
     sample_df: pd.DataFrame,
-    task_colors: list[str] | None = None,
+    target_color_maps: dict[str, list[str]] | None = None,
 ) -> go.Figure:
     """Create bar chart showing sample counts by grid, target, and task.
 
     Args:
         sample_df: DataFrame with columns: Grid, Target, Task, Samples (Coverage).
-        task_colors: Optional color palette for tasks. If None, uses default Plotly colors.
+        target_color_maps: Optional dictionary mapping target names ("rts", "mllabels") to color palettes.
+            If None, uses default Plotly colors.
 
     Returns:
         Plotly Figure object containing the bar chart visualization.
 
     """
-    fig = px.bar(
-        sample_df,
-        x="Grid",
-        y="Samples (Coverage)",
-        color="Task",
-        facet_col="Target",
-        barmode="group",
-        title="Sample Counts by Grid Configuration and Target Dataset",
-        labels={
-            "Grid": "Grid Configuration",
-            "Samples (Coverage)": "Number of Samples",
-        },
-        color_discrete_sequence=task_colors,
-        height=500,
+    # Create subplots manually to have better control over colors
+    from plotly.subplots import make_subplots
+
+    targets = sorted(sample_df["Target"].unique())
+    tasks = sorted(sample_df["Task"].unique())
+
+    fig = make_subplots(
+        rows=1,
+        cols=len(targets),
+        subplot_titles=[f"Target: {target}" for target in targets],
+        shared_yaxes=True,
     )
 
-    # Update facet labels to be cleaner
-    fig.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
+    for col_idx, target in enumerate(targets, 1):
+        target_data = sample_df[sample_df["Target"] == target]
+        # Get color palette for this target
+        colors = target_color_maps.get(target, None) if target_color_maps else None
+
+        for task_idx, task in enumerate(tasks):
+            task_data = target_data[target_data["Task"] == task]
+            color = colors[task_idx] if colors and task_idx < len(colors) else None
+
+            # Create a unique legendgroup per task so colors are consistent
+            fig.add_trace(
+                go.Bar(
+                    x=task_data["Grid"],
+                    y=task_data["Samples (Coverage)"],
+                    name=task,
+                    marker_color=color,
+                    legendgroup=task,  # Group by task name
+                    showlegend=(col_idx == 1),  # Only show legend for first subplot
+                ),
+                row=1,
+                col=col_idx,
+            )
+
+    fig.update_layout(
+        title_text="Training Sample Counts by Grid Configuration and Target Dataset",
+        barmode="group",
+        height=500,
+        showlegend=True,
+    )
+
     fig.update_xaxes(tickangle=-45)
+    fig.update_yaxes(title_text="Number of Samples", row=1, col=1)
 
     return fig
 
 
 def create_feature_count_stacked_bar(
     breakdown_df: pd.DataFrame,
-    source_colors: list[str] | None = None,
+    source_color_map: dict[str, str] | None = None,
 ) -> go.Figure:
     """Create stacked bar chart showing feature counts by data source.
 
     Args:
         breakdown_df: DataFrame with columns: Grid, Data Source, Number of Features.
-        source_colors: Optional color palette for data sources. If None, uses default Plotly colors.
+        source_color_map: Optional dictionary mapping data source names to specific colors.
+            If None, uses default Plotly colors.
 
     Returns:
         Plotly Figure object containing the stacked bar chart visualization.
@@ -103,12 +131,12 @@ def create_feature_count_stacked_bar(
         y="Number of Features",
         color="Data Source",
         barmode="stack",
-        title="Total Features by Data Source Across Grid Configurations",
+        title="Input Features by Data Source Across Grid Configurations",
         labels={
             "Grid": "Grid Configuration",
             "Number of Features": "Number of Features",
         },
-        color_discrete_sequence=source_colors,
+        color_discrete_map=source_color_map,
         text_auto=False,
     )
 
@@ -136,7 +164,7 @@ def create_inference_cells_bar(
         x="Grid",
         y="Inference Cells",
         color="Grid",
-        title="Inference Cells by Grid Configuration",
+        title="Spatial Coverage (Grid Cells with Complete Data)",
         labels={
             "Grid": "Grid Configuration",
             "Inference Cells": "Number of Cells",
@@ -170,7 +198,7 @@ def create_total_samples_bar(
         x="Grid",
         y="Total Samples",
         color="Grid",
-        title="Total Samples by Grid Configuration",
+        title="Training Samples (Binary Task)",
         labels={
             "Grid": "Grid Configuration",
             "Total Samples": "Number of Samples",
@@ -188,14 +216,15 @@ def create_total_samples_bar(
 def create_feature_breakdown_donut(
     grid_data: pd.DataFrame,
     grid_config: str,
-    source_colors: list[str] | None = None,
+    source_color_map: dict[str, str] | None = None,
 ) -> go.Figure:
     """Create donut chart for feature breakdown by data source for a specific grid.
 
     Args:
         grid_data: DataFrame with columns: Data Source, Number of Features.
         grid_config: Grid configuration name for the title.
-        source_colors: Optional color palette for data sources. If None, uses default Plotly colors.
+        source_color_map: Optional dictionary mapping data source names to specific colors.
+            If None, uses default Plotly colors.
 
     Returns:
         Plotly Figure object containing the donut chart visualization.
@@ -207,7 +236,8 @@ def create_feature_breakdown_donut(
         values="Number of Features",
         title=grid_config,
         hole=0.4,
-        color_discrete_sequence=source_colors,
+        color_discrete_map=source_color_map,
+        color="Data Source",
     )
 
     fig.update_traces(textposition="inside", textinfo="percent")
@@ -218,13 +248,14 @@ def create_feature_breakdown_donut(
 
 def create_feature_distribution_pie(
     breakdown_df: pd.DataFrame,
-    source_colors: list[str] | None = None,
+    source_color_map: dict[str, str] | None = None,
 ) -> go.Figure:
     """Create pie chart for feature distribution by data source.
 
     Args:
         breakdown_df: DataFrame with columns: Data Source, Number of Features.
-        source_colors: Optional color palette for data sources. If None, uses default Plotly colors.
+        source_color_map: Optional dictionary mapping data source names to specific colors.
+            If None, uses default Plotly colors.
 
     Returns:
         Plotly Figure object containing the pie chart visualization.
@@ -236,7 +267,8 @@ def create_feature_distribution_pie(
         values="Number of Features",
         title="Feature Distribution by Data Source",
         hole=0.4,
-        color_discrete_sequence=source_colors,
+        color_discrete_map=source_color_map,
+        color="Data Source",
     )
 
     fig.update_traces(textposition="inside", textinfo="percent+label")

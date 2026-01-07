@@ -30,6 +30,7 @@ class GridConfig:
     level: int
     id: GridLevel
     display_name: str
+    res: Literal["sparse", "low", "medium"]
     sort_key: str
 
     @classmethod
@@ -46,11 +47,24 @@ class GridConfig:
 
         display_name = f"{grid.capitalize()}-{level}"
 
+        resmap: dict[str, Literal["sparse", "low", "medium"]] = {
+            "hex3": "sparse",
+            "hex4": "sparse",
+            "hex5": "low",
+            "hex6": "medium",
+            "healpix6": "sparse",
+            "healpix7": "sparse",
+            "healpix8": "low",
+            "healpix9": "low",
+            "healpix10": "medium",
+        }
+
         return cls(
             grid=grid,
             level=level,
             id=grid_level,
             display_name=display_name,
+            res=resmap[grid_level],
             sort_key=f"{grid}_{level:02d}",
         )
 

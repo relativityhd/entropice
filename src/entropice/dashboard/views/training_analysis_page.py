@@ -1,10 +1,13 @@
 """Training Results Analysis page: Analysis of training results and model performance."""
 
+from typing import cast
+
 import streamlit as st
 from stopuhr import stopwatch
 
 from entropice.dashboard.plots.hyperparameter_analysis import (
     render_binned_parameter_space,
+    render_confusion_matrix_heatmap,
     render_confusion_matrix_map,
     render_espa_binned_parameter_space,
     render_multi_metric_comparison,
@@ -14,12 +17,12 @@ from entropice.dashboard.plots.hyperparameter_analysis import (
     render_top_configurations,
 )
 from entropice.dashboard.utils.formatters import format_metric_name
-from entropice.dashboard.utils.loaders import load_all_training_results
+from entropice.dashboard.utils.loaders import TrainingResult, load_all_training_results
 from entropice.dashboard.utils.stats import CVResultsStatistics
+from entropice.utils.types import GridConfig
 
 
-@st.fragment
-def render_analysis_settings_sidebar(training_results):
+def render_analysis_settings_sidebar(training_results: list[TrainingResult]) -> tuple[TrainingResult, str, str, int]:
     """Render sidebar for training run and analysis settings selection.
 
     Args:
@@ -42,7 +45,7 @@ def render_analysis_settings_sidebar(training_results):
         key="training_run_select",
     )
 
-    selected_result = training_options[selected_name]
+    selected_result = cast(TrainingResult, training_options[selected_name])
 
     st.divider()
 
@@ -52,22 +55,7 @@ def render_analysis_settings_sidebar(training_results):
     available_metrics = selected_result.available_metrics
 
     # Try to get refit metric from settings
-    refit_metric = selected_result.settings.refit_metric if hasattr(selected_result.settings, "refit_metric") else None
-
-    if not refit_metric or refit_metric not in available_metrics:
-        # Infer from task or use first available metric
-        task = selected_result.settings.task
-        if task == "binary" and "f1" in available_metrics:
-            refit_metric = "f1"
-        elif "f1_weighted" in available_metrics:
-            refit_metric = "f1_weighted"
-        elif "accuracy" in available_metrics:
-            refit_metric = "accuracy"
-        elif available_metrics:
-            refit_metric = available_metrics[0]
-        else:
-            st.error("No metrics found in results.")
-            return None, None, None, None
+    refit_metric = "f1" if selected_result.settings.task == "binary" else "f1_weighted"
 
     if refit_metric in available_metrics:
         default_metric_idx = available_metrics.index(refit_metric)
@@ -97,7 +85,7 @@ def render_analysis_settings_sidebar(training_results):
     return selected_result, selected_metric, refit_metric, top_n
 
 
-def render_run_information(selected_result, refit_metric):
+def render_run_information(selected_result: TrainingResult, refit_metric):
     """Render training run configuration overview.
 
     Args:
@@ -107,21 +95,84 @@ def render_run_information(selected_result, refit_metric):
     """
     st.header("📋 Run Information")
 
-    col1, col2, col3, col4, col5, col6 = st.columns(6)
+    grid_config = GridConfig.from_grid_level(f"{selected_result.settings.grid}{selected_result.settings.level}")  # ty:ignore[invalid-argument-type]
+
+    col1, col2, col3, col4, col5 = st.columns(5)
     with col1:
         st.metric("Task", selected_result.settings.task.capitalize())
     with col2:
-        st.metric("Grid", selected_result.settings.grid.capitalize())
+        st.metric("Target", selected_result.settings.target.capitalize())
     with col3:
-        st.metric("Level", selected_result.settings.level)
+        st.metric("Grid", grid_config.display_name)
     with col4:
         st.metric("Model", selected_result.settings.model.upper())
     with col5:
         st.metric("Trials", len(selected_result.results))
-    with col6:
-        st.metric("CV Splits", selected_result.settings.cv_splits)
 
     st.caption(f"**Refit Metric:** {format_metric_name(refit_metric)}")
+
+
+def render_test_metrics_section(selected_result: TrainingResult):
+    """Render test metrics overview showing final model performance.
+
+    Args:
+        selected_result: The selected TrainingResult object.
+
+    """
+    st.header("🎯 Test Set Performance")
+    st.caption("Performance metrics on the held-out test set (best model from hyperparameter search)")
+
+    test_metrics = selected_result.metrics
+
+    if not test_metrics:
+        st.warning("No test metrics available for this training run.")
+        return
+
+    # Display metrics in columns based on task type
+    task = selected_result.settings.task
+
+    if task == "binary":
+        # Binary classification metrics
+        col1, col2, col3, col4, col5 = st.columns(5)
+
+        with col1:
+            st.metric("Accuracy", f"{test_metrics.get('accuracy', 0):.4f}")
+        with col2:
+            st.metric("F1 Score", f"{test_metrics.get('f1', 0):.4f}")
+        with col3:
+            st.metric("Precision", f"{test_metrics.get('precision', 0):.4f}")
+        with col4:
+            st.metric("Recall", f"{test_metrics.get('recall', 0):.4f}")
+        with col5:
+            st.metric("Jaccard", f"{test_metrics.get('jaccard', 0):.4f}")
+    else:
+        # Multiclass metrics
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            st.metric("Accuracy", f"{test_metrics.get('accuracy', 0):.4f}")
+        with col2:
+            st.metric("F1 (Macro)", f"{test_metrics.get('f1_macro', 0):.4f}")
+        with col3:
+            st.metric("F1 (Weighted)", f"{test_metrics.get('f1_weighted', 0):.4f}")
+
+        col4, col5, col6 = st.columns(3)
+
+        with col4:
+            st.metric("Precision (Macro)", f"{test_metrics.get('precision_macro', 0):.4f}")
+        with col5:
+            st.metric("Precision (Weighted)", f"{test_metrics.get('precision_weighted', 0):.4f}")
+        with col6:
+            st.metric("Recall (Macro)", f"{test_metrics.get('recall_macro', 0):.4f}")
+
+        col7, col8, col9 = st.columns(3)
+
+        with col7:
+            st.metric("Jaccard (Micro)", f"{test_metrics.get('jaccard_micro', 0):.4f}")
+        with col8:
+            st.metric("Jaccard (Macro)", f"{test_metrics.get('jaccard_macro', 0):.4f}")
+        with col9:
+            st.metric("Jaccard (Weighted)", f"{test_metrics.get('jaccard_weighted', 0):.4f}")
 
 
 def render_cv_statistics_section(selected_result, selected_metric):
@@ -133,6 +184,7 @@ def render_cv_statistics_section(selected_result, selected_metric):
 
     """
     st.header("📈 Cross-Validation Statistics")
+    st.caption("Performance during hyperparameter search (averaged across CV folds)")
 
     from entropice.dashboard.utils.stats import CVMetricStatistics
 
@@ -157,6 +209,45 @@ def render_cv_statistics_section(selected_result, selected_metric):
 
     if cv_stats.mean_cv_std is not None:
         st.info(f"**Mean CV Std:** {cv_stats.mean_cv_std:.4f} - Average standard deviation across CV folds")
+
+    # Compare with test metric if available
+    if selected_metric in selected_result.metrics:
+        test_score = selected_result.metrics[selected_metric]
+        st.divider()
+        st.subheader("CV vs Test Performance")
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("Best CV Score", f"{cv_stats.best_score:.4f}")
+        with col2:
+            st.metric("Test Score", f"{test_score:.4f}")
+        with col3:
+            delta = test_score - cv_stats.best_score
+            delta_pct = (delta / cv_stats.best_score * 100) if cv_stats.best_score != 0 else 0
+            st.metric("Difference", f"{delta:+.4f}", delta=f"{delta_pct:+.2f}%")
+
+        if abs(delta) > cv_stats.std_score:
+            st.warning(
+                "⚠️ Test performance differs significantly from CV performance. "
+                "This may indicate overfitting or data distribution mismatch."
+            )
+
+
+def render_confusion_matrix_section(selected_result: TrainingResult):
+    """Render confusion matrix visualization and analysis.
+
+    Args:
+        selected_result: The selected TrainingResult object.
+
+    """
+    st.header("🎲 Confusion Matrix")
+    st.caption("Detailed breakdown of predictions on the test set")
+
+    if selected_result.confusion_matrix is None:
+        st.warning("No confusion matrix available for this training run.")
+        return
+
+    render_confusion_matrix_heatmap(selected_result.confusion_matrix, selected_result.settings.task)
 
 
 def render_parameter_space_section(selected_result, selected_metric):
@@ -292,8 +383,19 @@ def render_training_analysis_page():
 
     st.divider()
 
+    # Test Metrics Section
+    render_test_metrics_section(selected_result)
+
+    st.divider()
+
+    # Confusion Matrix Section
+    render_confusion_matrix_section(selected_result)
+
+    st.divider()
+
     # Performance Summary Section
-    st.header("📊 Performance Overview")
+    st.header("📊 CV Performance Overview")
+    st.caption("Summary of hyperparameter search results across all configurations")
     render_performance_summary(results, refit_metric)
 
     st.divider()

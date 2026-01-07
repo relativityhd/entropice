@@ -10,9 +10,11 @@ import pandas as pd
 import pydeck as pdk
 import streamlit as st
 
+from entropice.dashboard.utils.class_ordering import get_ordered_classes
 from entropice.dashboard.utils.colors import get_cmap, get_palette
 from entropice.dashboard.utils.geometry import fix_hex_geometry
 from entropice.ml.dataset import DatasetEnsemble
+from entropice.ml.training import TrainingSettings
 
 
 def render_performance_summary(results: pd.DataFrame, refit_metric: str):
@@ -125,7 +127,7 @@ def render_performance_summary(results: pd.DataFrame, refit_metric: str):
                     )
 
 
-def render_parameter_distributions(results: pd.DataFrame, settings: dict | None = None):
+def render_parameter_distributions(results: pd.DataFrame, settings: TrainingSettings | None = None):
     """Render histograms of parameter distributions explored.
 
     Args:
@@ -1152,15 +1154,18 @@ def render_top_configurations(results: pd.DataFrame, metric: str, top_n: int = 1
 
 
 @st.fragment
-def render_confusion_matrix_map(result_path: Path, settings: dict):
-    """Render 3D pydeck map showing confusion matrix results (TP, FP, TN, FN).
+def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
+    """Render 3D pydeck map showing prediction results.
+
+    Uses true labels for elevation (height) and different shades of red for incorrect predictions
+    based on the predicted class.
 
     Args:
         result_path: Path to the training result directory.
         settings: Settings dictionary containing grid, level, task, and target information.
 
     """
-    st.subheader("🗺️ Confusion Matrix Spatial Distribution")
+    st.subheader("🗺️ Prediction Results Map")
 
     # Load predicted probabilities
     preds_file = result_path / "predicted_probabilities.parquet"
@@ -1190,62 +1195,41 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
         st.error(f"Error loading training data: {e}")
         return
 
-    # Get the labeled cells (those with true labels)
-    labeled_cells = training_data.dataset[training_data.dataset.index.isin(training_data.y.binned.index)]
+    # Get all cells from the complete dataset (not just test split)
+    # Use the full dataset which includes both train and test splits
+    all_cells = training_data.dataset.copy()
 
     # Merge predictions with true labels
     # Reset index to avoid ambiguity between index and column
-    labeled_gdf = labeled_cells.copy()
-    labeled_gdf = labeled_gdf.reset_index().rename(columns={"index": "cell_id"})
-    labeled_gdf["true_class"] = training_data.y.binned.loc[labeled_cells.index].to_numpy()
+    labeled_gdf = all_cells.reset_index().rename(columns={"index": "cell_id"})
+    labeled_gdf["true_class"] = training_data.y.binned.loc[all_cells.index].to_numpy()
 
-    # Merge with predictions - ensure we keep GeoDataFrame type
-    merged_df = labeled_gdf.merge(preds_gdf[["cell_id", "predicted_class"]], on="cell_id", how="inner")
+    # Merge with predictions - use left join to keep all cells
+    merged_df = labeled_gdf.merge(preds_gdf[["cell_id", "predicted_class"]], on="cell_id", how="left")
     merged = gpd.GeoDataFrame(merged_df, geometry="geometry", crs=labeled_gdf.crs)
+
+    # Mark which cells have predictions (test split) vs not (training split)
+    merged["in_test_split"] = merged["predicted_class"].notna()
+
+    # For cells without predictions (training split), use true class as predicted class for visualization
+    merged["predicted_class"] = merged["predicted_class"].fillna(merged["true_class"])
 
     if len(merged) == 0:
         st.warning("No matching predictions found for labeled cells.")
         return
 
-    # Determine confusion matrix category
-    def get_confusion_category(row):
-        true_label = row["true_class"]
-        pred_label = row["predicted_class"]
+    # Mark correct vs incorrect predictions (only meaningful for test split)
+    merged["is_correct"] = merged["true_class"] == merged["predicted_class"]
 
-        if task == "binary":
-            # For binary classification
-            if true_label == "RTS" and pred_label == "RTS":
-                return "True Positive"
-            elif true_label == "RTS" and pred_label == "No-RTS":
-                return "False Negative"
-            elif true_label == "No-RTS" and pred_label == "RTS":
-                return "False Positive"
-            else:  # true_label == "No-RTS" and pred_label == "No-RTS"
-                return "True Negative"
-        else:
-            # For multiclass (count/density)
-            if true_label == pred_label:
-                return "Correct"
-            else:
-                return "Incorrect"
-
-    merged["confusion_category"] = merged.apply(get_confusion_category, axis=1)
+    # Get ordered class labels for the task
+    ordered_classes = get_ordered_classes(task)
 
     # Create controls
-    col1, col2 = st.columns([3, 1])
+    col1, col2, col3 = st.columns([2, 1, 1])
 
     with col1:
-        # Filter by confusion category
-        if task == "binary":
-            categories = [
-                "All",
-                "True Positive",
-                "False Positive",
-                "True Negative",
-                "False Negative",
-            ]
-        else:
-            categories = ["All", "Correct", "Incorrect"]
+        # Filter by prediction correctness and split
+        categories = ["All", "Test Split Only", "Training Split Only", "Correct (Test)", "Incorrect (Test)"]
 
         selected_category = st.selectbox(
             "Filter by Category",
@@ -1263,10 +1247,26 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
             key="confusion_map_opacity",
         )
 
+    with col3:
+        line_width = st.slider(
+            "Line Width",
+            min_value=0.5,
+            max_value=3.0,
+            value=1.0,
+            step=0.5,
+            key="confusion_map_line_width",
+        )
+
     # Filter data if needed
-    if selected_category != "All":
-        display_gdf = merged[merged["confusion_category"] == selected_category].copy()
-    else:
+    if selected_category == "Test Split Only":
+        display_gdf = merged[merged["in_test_split"]].copy()
+    elif selected_category == "Training Split Only":
+        display_gdf = merged[~merged["in_test_split"]].copy()
+    elif selected_category == "Correct (Test)":
+        display_gdf = merged[merged["is_correct"] & merged["in_test_split"]].copy()
+    elif selected_category == "Incorrect (Test)":
+        display_gdf = merged[~merged["is_correct"] & merged["in_test_split"]].copy()
+    else:  # "All"
         display_gdf = merged.copy()
 
     if len(display_gdf) == 0:
@@ -1280,49 +1280,72 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
     if grid == "hex":
         display_gdf_wgs84["geometry"] = display_gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
-    # Assign colors based on confusion category
-    if task == "binary":
-        color_map = {
-            "True Positive": [46, 204, 113],  # Green
-            "False Positive": [231, 76, 60],  # Red
-            "True Negative": [52, 152, 219],  # Blue
-            "False Negative": [241, 196, 15],  # Yellow
-        }
-    else:
-        color_map = {
-            "Correct": [46, 204, 113],  # Green
-            "Incorrect": [231, 76, 60],  # Red
-        }
+    # Get red material colormap for incorrect predictions
+    red_cmap = get_cmap("red_predictions")  # Use red_material palette
+    n_classes = len(ordered_classes)
 
-    display_gdf_wgs84["fill_color"] = display_gdf_wgs84["confusion_category"].map(color_map)
+    # Assign colors based on correctness
+    def get_color(row):
+        if row["is_correct"]:
+            # Green for correct predictions
+            return [46, 204, 113]
+        else:
+            # Different shades of red for each predicted class (ordered)
+            pred_class = row["predicted_class"]
+            if pred_class in ordered_classes:
+                class_idx = ordered_classes.index(pred_class)
+                # Sample from red colormap based on class index
+                color_value = red_cmap(class_idx / max(n_classes - 1, 1))
+                return [int(color_value[0] * 255), int(color_value[1] * 255), int(color_value[2] * 255)]
+            else:
+                # Fallback red if class not found
+                return [231, 76, 60]
 
-    # Add elevation based on confusion category (higher for errors)
-    if task == "binary":
-        elevation_map = {
-            "True Positive": 0.8,
-            "False Positive": 1.0,
-            "True Negative": 0.3,
-            "False Negative": 1.0,
-        }
-    else:
-        elevation_map = {
-            "Correct": 0.5,
-            "Incorrect": 1.0,
-        }
+    display_gdf_wgs84["fill_color"] = display_gdf_wgs84.apply(get_color, axis=1)
 
-    display_gdf_wgs84["elevation"] = display_gdf_wgs84["confusion_category"].map(elevation_map)
+    # Add line color based on split: blue for test split, orange for training split
+    def get_line_color(row):
+        if row["in_test_split"]:
+            return [52, 152, 219]  # Blue for test split
+        else:
+            return [230, 126, 34]  # Orange for training split
+
+    display_gdf_wgs84["line_color"] = display_gdf_wgs84.apply(get_line_color, axis=1)
+
+    # Add elevation based on TRUE label (not predicted)
+    # Map each true class to a height based on its position in the ordered list
+    def get_elevation(row):
+        true_class = row["true_class"]
+        if true_class in ordered_classes:
+            class_idx = ordered_classes.index(true_class)
+            # Normalize to 0-1 range based on class position
+            return (class_idx + 1) / n_classes
+        else:
+            return 0.5  # Default elevation
+
+    display_gdf_wgs84["elevation"] = display_gdf_wgs84.apply(get_elevation, axis=1)
 
     # Convert to GeoJSON format
     geojson_data = []
     for _, row in display_gdf_wgs84.iterrows():
+        # Determine split and status for tooltip
+        split_name = "Test Split" if row["in_test_split"] else "Training Split"
+        if row["in_test_split"]:
+            status = "✓ Correct" if row["is_correct"] else "✗ Incorrect"
+        else:
+            status = "(No prediction - training data)"
+
         feature = {
             "type": "Feature",
             "geometry": row["geometry"].__geo_interface__,
             "properties": {
                 "true_class": str(row["true_class"]),
-                "predicted_class": str(row["predicted_class"]),
-                "confusion_category": str(row["confusion_category"]),
+                "predicted_class": str(row["predicted_class"]) if row["in_test_split"] else "N/A",
+                "is_correct": bool(row["is_correct"]),
+                "split": split_name,
+                "status": status,
                 "fill_color": row["fill_color"],
+                "line_color": row["line_color"],
                 "elevation": float(row["elevation"]),
             },
         }
@@ -1338,8 +1361,8 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
         extruded=True,
         wireframe=False,
         get_fill_color="properties.fill_color",
-        get_line_color=[80, 80, 80],
-        line_width_min_pixels=0.5,
+        get_line_color="properties.line_color",
+        line_width_min_pixels=line_width,
         get_elevation="properties.elevation",
         elevation_scale=500000,
         pickable=True,
@@ -1353,9 +1376,10 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
         layers=[layer],
         initial_view_state=view_state,
         tooltip={
-            "html": "<b>True Label:</b> {true_class}<br/>"
+            "html": "<b>Split:</b> {split}<br/>"
+            "<b>True Label:</b> {true_class}<br/>"
             "<b>Predicted Label:</b> {predicted_class}<br/>"
-            "<b>Category:</b> {confusion_category}",
+            "<b>Status:</b> {status}",
             "style": {"backgroundColor": "steelblue", "color": "white"},
         },
         map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
@@ -1365,56 +1389,240 @@ def render_confusion_matrix_map(result_path: Path, settings: dict):
     st.pydeck_chart(deck)
 
     # Show statistics
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
 
     with col1:
         st.metric("Total Labeled Cells", len(merged))
 
-    if task == "binary":
-        with col2:
-            tp = len(merged[merged["confusion_category"] == "True Positive"])
-            fp = len(merged[merged["confusion_category"] == "False Positive"])
-            tn = len(merged[merged["confusion_category"] == "True Negative"])
-            fn = len(merged[merged["confusion_category"] == "False Negative"])
+    with col2:
+        test_count = len(merged[merged["in_test_split"]])
+        st.metric("Test Split", test_count)
 
-            accuracy = (tp + tn) / len(merged) if len(merged) > 0 else 0
-            st.metric("Accuracy", f"{accuracy:.2%}")
+    with col3:
+        train_count = len(merged[~merged["in_test_split"]])
+        st.metric("Training Split", train_count)
 
-        with col3:
-            precision = tp / (tp + fp) if (tp + fp) > 0 else 0
-            recall = tp / (tp + fn) if (tp + fn) > 0 else 0
-            f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
-            st.metric("F1 Score", f"{f1:.3f}")
-
-        # Show confusion matrix counts
-        st.caption(f"TP: {tp} | FP: {fp} | TN: {tn} | FN: {fn}")
-    else:
-        with col2:
-            correct = len(merged[merged["confusion_category"] == "Correct"])
-            accuracy = correct / len(merged) if len(merged) > 0 else 0
-            st.metric("Accuracy", f"{accuracy:.2%}")
-
-        with col3:
-            incorrect = len(merged[merged["confusion_category"] == "Incorrect"])
-            st.metric("Incorrect", incorrect)
+    with col4:
+        test_cells = merged[merged["in_test_split"]]
+        if len(test_cells) > 0:
+            correct = len(test_cells[test_cells["is_correct"]])
+            accuracy = correct / len(test_cells)
+            st.metric("Test Accuracy", f"{accuracy:.2%}")
+        else:
+            st.metric("Test Accuracy", "N/A")
 
     # Add legend
     with st.expander("Legend", expanded=True):
-        st.markdown("**Confusion Matrix Categories:**")
+        # Split indicators (border colors)
+        st.markdown("**Data Split (Border Color):**")
 
-        for category, color in color_map.items():
-            count = len(merged[merged["confusion_category"] == category])
-            percentage = count / len(merged) * 100 if len(merged) > 0 else 0
+        test_count = len(merged[merged["in_test_split"]])
+        train_count = len(merged[~merged["in_test_split"]])
 
-            st.markdown(
-                f'<div style="display: flex; align-items: center; margin-bottom: 4px;">'
-                f'<div style="width: 20px; height: 20px; background-color: rgb({color[0]}, {color[1]}, {color[2]}); '
-                f'margin-right: 8px; border: 1px solid #ccc; flex-shrink: 0;"></div>'
-                f"<span>{category}: {count} ({percentage:.1f}%)</span></div>",
-                unsafe_allow_html=True,
-            )
+        st.markdown(
+            f'<div style="display: flex; align-items: center; margin-bottom: 4px;">'
+            f'<div style="width: 20px; height: 20px; background-color: #333; '
+            f'border: 2px solid rgb(52, 152, 219); margin-right: 8px; flex-shrink: 0;"></div>'
+            f"<span><b>Test Split</b> ({test_count} cells, {test_count / len(merged) * 100:.1f}%)</span></div>",
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f'<div style="display: flex; align-items: center; margin-bottom: 12px;">'
+            f'<div style="width: 20px; height: 20px; background-color: #333; '
+            f'border: 2px solid rgb(230, 126, 34); margin-right: 8px; flex-shrink: 0;"></div>'
+            f"<span><b>Training Split</b> ({train_count} cells, {train_count / len(merged) * 100:.1f}%)</span></div>",
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("---")
+        st.markdown("**Fill Color (Prediction Results):**")
+
+        # Correct predictions (test split only)
+        test_cells = merged[merged["in_test_split"]]
+        correct = len(test_cells[test_cells["is_correct"]]) if len(test_cells) > 0 else 0
+        incorrect = len(test_cells[~test_cells["is_correct"]]) if len(test_cells) > 0 else 0
+
+        st.markdown(
+            f'<div style="display: flex; align-items: center; margin-bottom: 8px;">'
+            f'<div style="width: 20px; height: 20px; background-color: rgb(46, 204, 113); '
+            f'margin-right: 8px; border: 1px solid #ccc; flex-shrink: 0;"></div>'
+            f"<span><b>Correct Predictions (Test)</b> ({correct} cells, {correct / len(test_cells) * 100 if len(test_cells) > 0 else 0:.1f}%)</span></div>",
+            unsafe_allow_html=True,
+        )
+
+        # Incorrect predictions by predicted class (shades of red)
+        st.markdown(
+            f"<b>Incorrect Predictions by Predicted Class (Test)</b> ({incorrect} cells):", unsafe_allow_html=True
+        )
+
+        for class_idx, class_label in enumerate(ordered_classes):
+            # Get count of incorrect predictions for this predicted class (test split only)
+            count = len(test_cells[(~test_cells["is_correct"]) & (test_cells["predicted_class"] == class_label)])
+            if count > 0:
+                # Get color for this predicted class
+                color_value = red_cmap(class_idx / max(n_classes - 1, 1))
+                rgb = [int(color_value[0] * 255), int(color_value[1] * 255), int(color_value[2] * 255)]
+
+                percentage = count / incorrect * 100 if incorrect > 0 else 0
+
+                st.markdown(
+                    f'<div style="display: flex; align-items: center; margin-bottom: 4px; margin-left: 20px;">'
+                    f'<div style="width: 20px; height: 20px; background-color: rgb({rgb[0]}, {rgb[1]}, {rgb[2]}); '
+                    f'margin-right: 8px; border: 1px solid #ccc; flex-shrink: 0;"></div>'
+                    f"<span>Predicted as <i>{class_label}</i>: {count} ({percentage:.1f}%)</span></div>",
+                    unsafe_allow_html=True,
+                )
+
+        # Note about training split
+        st.markdown(
+            f'<div style="margin-top: 8px; font-style: italic; color: #888;">'
+            f"Note: Training split cells ({train_count}) are shown with their true labels (green fill) "
+            f"since predictions are only available for the test split.</div>",
+            unsafe_allow_html=True,
+        )
 
         st.markdown("---")
         st.markdown("**Elevation (3D):**")
-        st.markdown("Height represents prediction confidence: Errors are elevated higher than correct predictions.")
+
+        # Show elevation mapping for each true class
+        st.markdown("Height represents the <b>true label</b>:", unsafe_allow_html=True)
+        for class_idx, class_label in enumerate(ordered_classes):
+            elevation_value = (class_idx + 1) / n_classes
+            height_km = elevation_value * 500  # Since elevation_scale is 500000
+            st.markdown(
+                f'<div style="margin-left: 20px; margin-bottom: 2px;">• <i>{class_label}</i>: {height_km:.0f} km</div>',
+                unsafe_allow_html=True,
+            )
         st.info("💡 Rotate the map by holding Ctrl/Cmd and dragging.")
+
+
+def render_confusion_matrix_heatmap(confusion_matrix: "xr.DataArray", task: str):
+    """Render confusion matrix as an interactive heatmap.
+
+    Args:
+        confusion_matrix: xarray DataArray with dimensions (true_label, predicted_label).
+        task: Task type ('binary' or 'multiclass').
+
+    """
+    import plotly.express as px
+
+    # Convert to DataFrame for plotting
+    cm_df = confusion_matrix.to_pandas()
+
+    # Get labels (convert numeric labels to semantic labels if possible)
+    true_labels = confusion_matrix.coords["true_label"].values
+    pred_labels = confusion_matrix.coords["predicted_label"].values
+
+    # For binary classification, map 0/1 to No-RTS/RTS
+    if task == "binary":
+        label_map = {0: "No-RTS", 1: "RTS"}
+        true_labels_str = [label_map.get(int(label), str(label)) for label in true_labels]
+        pred_labels_str = [label_map.get(int(label), str(label)) for label in pred_labels]
+    else:
+        # For multiclass, use numeric labels as is
+        true_labels_str = [str(label) for label in true_labels]
+        pred_labels_str = [str(label) for label in pred_labels]
+
+    # Rename DataFrame indices and columns for display
+    cm_df.index = true_labels_str
+    cm_df.columns = pred_labels_str
+
+    # Store raw counts for annotations
+    cm_counts = cm_df.copy()
+
+    # Normalize by row (true label) to get percentages
+    cm_normalized = cm_df.div(cm_df.sum(axis=1), axis=0)
+
+    # Create custom text annotations showing both percentage and count
+    text_annotations = []
+    for i, true_label in enumerate(true_labels_str):
+        row_annotations = []
+        for j, pred_label in enumerate(pred_labels_str):
+            count = int(cm_counts.iloc[i, j])
+            percentage = cm_normalized.iloc[i, j] * 100
+            row_annotations.append(f"{percentage:.1f}%<br>({count:,})")
+        text_annotations.append(row_annotations)
+
+    # Create heatmap with normalized values
+    fig = px.imshow(
+        cm_normalized,
+        labels=dict(x="Predicted Label", y="True Label", color="Proportion"),
+        x=pred_labels_str,
+        y=true_labels_str,
+        color_continuous_scale="Blues",
+        aspect="auto",
+        zmin=0,
+        zmax=1,
+    )
+
+    # Update with custom annotations
+    fig.update_traces(
+        text=text_annotations,
+        texttemplate="%{text}",
+        textfont={"size": 12},
+    )
+
+    # Update layout for better readability
+    fig.update_layout(
+        title="Confusion Matrix (Normalized by True Label)",
+        xaxis_title="Predicted Label",
+        yaxis_title="True Label",
+        height=500,
+    )
+
+    # Update colorbar to show percentage
+    fig.update_coloraxes(
+        colorbar=dict(
+            title="Proportion",
+            tickformat=".0%",
+        )
+    )
+
+    st.plotly_chart(fig, width="stretch")
+
+    st.caption(
+        "📊 Values show **row-normalized percentages** (percentage of each true class predicted as each label). "
+        "Raw counts shown in parentheses."
+    )
+
+    # Calculate and display metrics from confusion matrix
+    col1, col2, col3 = st.columns(3)
+
+    total_samples = int(cm_df.values.sum())
+    correct_predictions = int(np.trace(cm_df.values))
+    accuracy = correct_predictions / total_samples if total_samples > 0 else 0
+
+    with col1:
+        st.metric("Total Samples", f"{total_samples:,}")
+
+    with col2:
+        st.metric("Correct Predictions", f"{correct_predictions:,}")
+
+    with col3:
+        st.metric("Accuracy", f"{accuracy:.2%}")
+
+    # Add detailed breakdown for binary classification
+    if task == "binary":
+        st.markdown("#### Binary Classification Metrics")
+
+        # Extract TP, TN, FP, FN from confusion matrix
+        # Assuming 0=No-RTS (negative), 1=RTS (positive)
+        tn = int(cm_df.iloc[0, 0])
+        fp = int(cm_df.iloc[0, 1])
+        fn = int(cm_df.iloc[1, 0])
+        tp = int(cm_df.iloc[1, 1])
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        with col1:
+            st.metric("True Positives (TP)", f"{tp:,}")
+
+        with col2:
+            st.metric("True Negatives (TN)", f"{tn:,}")
+
+        with col3:
+            st.metric("False Positives (FP)", f"{fp:,}")
+
+        with col4:
+            st.metric("False Negatives (FN)", f"{fn:,}")

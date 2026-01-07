@@ -2,12 +2,14 @@
 
 import pickle
 from dataclasses import asdict, dataclass
+from functools import partial
 
 import cupy as cp
 import cyclopts
 import pandas as pd
 import toml
 import xarray as xr
+from array_api_compat import get_namespace
 from cuml.ensemble import RandomForestClassifier
 from cuml.neighbors import KNeighborsClassifier
 from entropy import ESPAClassifier
@@ -15,6 +17,14 @@ from rich import pretty, traceback
 from scipy.stats import loguniform, randint
 from scipy.stats._distn_infrastructure import rv_continuous_frozen, rv_discrete_frozen
 from sklearn import set_config
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    jaccard_score,
+    precision_score,
+    recall_score,
+)
 from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
 from xgboost.sklearn import XGBClassifier
@@ -46,6 +56,26 @@ _metrics = {
         "jaccard_macro",
         "jaccard_weighted",
     ],
+}
+
+
+# Compute other metrics - using predictions directly instead of re-predicting for each metric
+# Use functools.partial for cleaner metric definitions with non-default parameters
+_metric_functions = {
+    "accuracy": accuracy_score,
+    "recall": recall_score,
+    "precision": precision_score,
+    "f1": f1_score,
+    "jaccard": jaccard_score,
+    "recall_macro": partial(recall_score, average="macro"),
+    "recall_weighted": partial(recall_score, average="weighted"),
+    "precision_macro": partial(precision_score, average="macro"),
+    "precision_weighted": partial(precision_score, average="weighted"),
+    "f1_macro": partial(f1_score, average="macro"),
+    "f1_weighted": partial(f1_score, average="weighted"),
+    "jaccard_micro": partial(jaccard_score, average="micro"),
+    "jaccard_macro": partial(jaccard_score, average="macro"),
+    "jaccard_weighted": partial(jaccard_score, average="weighted"),
 }
 
 
@@ -200,6 +230,26 @@ def random_cv(
     print(f"Accuracy of the best parameters using the inner CV of the random search: {search.best_score_:.3f}")
     print(f"Accuracy on test set: {test_accuracy:.3f}")
 
+    # Compute predictions on the test set
+    y_pred = best_estimator.predict(training_data.X.test)
+    labels = list(range(len(training_data.y.labels)))
+    xp = get_namespace(y_test)
+    y_test = xp.as_array(y_test)
+    y_pred = xp.as_array(y_pred)
+    labels = xp.as_array(labels)
+
+    test_metrics = {metric: _metric_functions[metric](y_test, y_pred) for metric in metrics}
+
+    # Get a confusion matrix
+    cm = confusion_matrix(y_test, y_pred, labels=labels)
+    label_names = [training_data.y.labels[i] for i in range(len(training_data.y.labels))]
+    cm = xr.DataArray(
+        xp.as_numpy(cm),
+        dims=["true_label", "predicted_label"],
+        coords={"true_label": label_names, "predicted_label": label_names},
+        name="confusion_matrix",
+    )
+
     results_dir = get_cv_results_dir(
         "random_search",
         grid=dataset_ensemble.grid,
@@ -238,6 +288,17 @@ def random_cv(
     results_file = results_dir / "search_results.parquet"
     print(f"Storing CV results to {results_file}")
     results.to_parquet(results_file)
+
+    # Store the test metrics
+    test_metrics_file = results_dir / "test_metrics.toml"
+    print(f"Storing test metrics to {test_metrics_file}")
+    with open(test_metrics_file, "w") as f:
+        toml.dump({"test_metrics": test_metrics}, f)
+
+    # Store the confusion matrix
+    cm_file = results_dir / "confusion_matrix.nc"
+    print(f"Storing confusion matrix to {cm_file}")
+    cm.to_netcdf(cm_file, engine="h5netcdf")
 
     # Get the inner state of the best estimator
     features = training_data.X.data.columns.tolist()

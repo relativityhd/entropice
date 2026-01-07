@@ -46,6 +46,11 @@ def predict_proba(
         else:
             cols_to_drop += [col for col in batch.columns if col.startswith("darts_")]
         X_batch = batch.drop(columns=cols_to_drop).dropna()
+
+        # Skip empty batches (all rows had NaN values)
+        if len(X_batch) == 0:
+            continue
+
         cell_ids = X_batch.index.to_numpy()
         cell_geoms = batch.loc[X_batch.index, "geometry"].to_numpy()
         X_batch = X_batch.to_numpy(dtype="float64")

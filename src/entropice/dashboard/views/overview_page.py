@@ -13,8 +13,6 @@ from entropice.dashboard.plots.overview import (
     create_feature_distribution_pie,
     create_inference_cells_bar,
     create_sample_count_bar_chart,
-    create_sample_count_heatmap,
-    create_total_samples_bar,
 )
 from entropice.dashboard.utils.colors import get_palette
 from entropice.dashboard.utils.loaders import load_all_training_results
@@ -32,11 +30,9 @@ from entropice.utils.types import (
 
 def render_sample_count_overview():
     """Render overview of sample counts per task+target+grid+level combination."""
-    st.subheader("📊 Sample Counts by Configuration")
-
     st.markdown(
         """
-        This visualization shows the number of available samples for each combination of:
+        This visualization shows the number of available training samples for each combination of:
         - **Task**: binary, count, density
         - **Target Dataset**: darts_rts, darts_mllabels
         - **Grid System**: hex, healpix
@@ -47,68 +43,39 @@ def render_sample_count_overview():
     # Get sample count DataFrame from cache
     all_stats = load_all_default_dataset_statistics()
     sample_df = DatasetStatistics.get_sample_count_df(all_stats)
-    target_datasets = ["darts_rts", "darts_mllabels"]
 
-    # Create tabs for different views
-    tab1, tab2, tab3 = st.tabs(["📈 Heatmap", "📊 Bar Chart", "📋 Data Table"])
+    # Get color palettes for each target dataset
+    n_tasks = sample_df["Task"].nunique()
+    target_color_maps = {
+        "rts": get_palette("task_types", n_colors=n_tasks),
+        "mllabels": get_palette("data_sources", n_colors=n_tasks),
+    }
 
-    with tab1:
-        st.markdown("### Sample Counts Heatmap")
-        st.markdown("Showing counts of samples with coverage")
+    # Create and display bar chart
+    fig = create_sample_count_bar_chart(sample_df, target_color_maps=target_color_maps)
+    st.plotly_chart(fig, use_container_width=True)
 
-        # Create heatmap for each target dataset
-        for target in target_datasets:
-            target_df = sample_df[sample_df["Target"] == target.replace("darts_", "")]
+    # Display full table with formatting
+    st.markdown("#### Detailed Sample Counts")
+    display_df = sample_df[["Grid", "Target", "Task", "Samples (Coverage)", "Coverage %"]].copy()
 
-            # Pivot for heatmap: Grid x Task
-            pivot_df = target_df.pivot_table(
-                index="Grid",
-                columns="Task",
-                values="Samples (Coverage)",
-                aggfunc="mean",
-            )
+    # Format numbers with commas
+    display_df["Samples (Coverage)"] = display_df["Samples (Coverage)"].apply(lambda x: f"{x:,}")
+    # Format coverage as percentage with 2 decimal places
+    display_df["Coverage %"] = display_df["Coverage %"].apply(lambda x: f"{x:.2f}%")
 
-            # Sort index by grid type and level
-            sort_order = sample_df[["Grid", "Grid_Level_Sort"]].drop_duplicates().set_index("Grid")
-            pivot_df = pivot_df.reindex(sort_order.sort_values("Grid_Level_Sort").index)
-
-            # Get color palette for sample counts
-            sample_colors = get_palette(f"sample_counts_{target}", n_colors=10)
-
-            # Create and display heatmap
-            fig = create_sample_count_heatmap(pivot_df, target, colorscale=sample_colors)
-            st.plotly_chart(fig, width="stretch")
-
-    with tab2:
-        st.markdown("### Sample Counts Bar Chart")
-        st.markdown("Showing counts of samples with coverage")
-
-        # Get color palette for tasks
-        n_tasks = sample_df["Task"].nunique()
-        task_colors = get_palette("task_types", n_colors=n_tasks)
-
-        # Create and display bar chart
-        fig = create_sample_count_bar_chart(sample_df, task_colors=task_colors)
-        st.plotly_chart(fig, width="stretch")
-
-    with tab3:
-        st.markdown("### Detailed Sample Counts")
-
-        # Display full table with formatting
-        display_df = sample_df[["Grid", "Target", "Task", "Samples (Coverage)", "Coverage %"]].copy()
-
-        # Format numbers with commas
-        display_df["Samples (Coverage)"] = display_df["Samples (Coverage)"].apply(lambda x: f"{x:,}")
-        # Format coverage as percentage with 2 decimal places
-        display_df["Coverage %"] = display_df["Coverage %"].apply(lambda x: f"{x:.2f}%")
-
-        st.dataframe(display_df, hide_index=True, width="stretch")
+    st.dataframe(display_df, hide_index=True, use_container_width=True)
 
 
 def render_feature_count_comparison():
     """Render static comparison of feature counts across all grid configurations."""
-    st.markdown("### Feature Count Comparison Across Grid Configurations")
-    st.markdown("Comparing feature counts for all grid configurations with all data sources enabled")
+    st.markdown(
+        """
+        Comparing dataset characteristics for all grid configurations with all data sources enabled.
+        - **Features**: Total number of input features from all data sources
+        - **Spatial Coverage**: Number of grid cells with complete data coverage
+        """
+    )
 
     # Get data from cache
     all_stats = load_all_default_dataset_statistics()
@@ -116,87 +83,44 @@ def render_feature_count_comparison():
     breakdown_df = DatasetStatistics.get_feature_breakdown_df(all_stats)
     breakdown_df = breakdown_df.sort_values("Grid_Level_Sort")
 
-    # Create tabs for different comparison views
-    comp_tab1, comp_tab2, comp_tab3 = st.tabs(["📊 Bar Chart", "📈 Breakdown", "📋 Data Table"])
+    # Get all unique data sources and create color map
+    unique_sources = sorted(breakdown_df["Data Source"].unique())
+    n_sources = len(unique_sources)
+    source_color_list = get_palette("data_sources", n_colors=n_sources)
+    source_color_map = dict(zip(unique_sources, source_color_list))
 
-    with comp_tab1:
-        st.markdown("#### Total Features by Grid Configuration")
+    # Create and display stacked bar chart
+    fig = create_feature_count_stacked_bar(breakdown_df, source_color_map=source_color_map)
+    st.plotly_chart(fig, use_container_width=True)
 
-        # Get color palette for data sources
-        unique_sources = breakdown_df["Data Source"].unique()
-        n_sources = len(unique_sources)
-        source_colors = get_palette("data_sources", n_colors=n_sources)
+    # Add spatial coverage metric
+    n_grids = len(comparison_df)
+    grid_colors = get_palette("grid_configs", n_colors=n_grids)
 
-        # Create and display stacked bar chart
-        fig = create_feature_count_stacked_bar(breakdown_df, source_colors=source_colors)
-        st.plotly_chart(fig, width="stretch")
+    fig_cells = create_inference_cells_bar(comparison_df, grid_colors=grid_colors)
+    st.plotly_chart(fig_cells, use_container_width=True)
 
-        # Add secondary metrics
-        col1, col2 = st.columns(2)
-        # Get color palette for grid configs
-        n_grids = len(comparison_df)
-        grid_colors = get_palette("grid_configs", n_colors=n_grids)
+    # Display full comparison table with formatting
+    st.markdown("#### Detailed Comparison Table")
+    display_df = comparison_df[
+        [
+            "Grid",
+            "Total Features",
+            "Data Sources",
+            "Inference Cells",
+        ]
+    ].copy()
 
-        with col1:
-            fig_cells = create_inference_cells_bar(comparison_df, grid_colors=grid_colors)
-            st.plotly_chart(fig_cells, width="stretch")
+    # Format numbers with commas
+    for col in ["Total Features", "Inference Cells"]:
+        display_df[col] = display_df[col].apply(lambda x: f"{x:,}")
 
-        with col2:
-            fig_samples = create_total_samples_bar(comparison_df, grid_colors=grid_colors)
-            st.plotly_chart(fig_samples, width="stretch")
-
-    with comp_tab2:
-        st.markdown("#### Feature Breakdown by Data Source")
-        st.markdown("Showing percentage contribution of each data source across all grid configurations")
-
-        # Get color palette for data sources
-        unique_sources = breakdown_df["Data Source"].unique()
-        n_sources = len(unique_sources)
-        source_colors = get_palette("data_sources", n_colors=n_sources)
-
-        # Create donut charts for each grid configuration
-        # Organize in a grid layout
-        num_grids = len(comparison_df)
-        cols_per_row = 3
-        num_rows = (num_grids + cols_per_row - 1) // cols_per_row
-
-        for row_idx in range(num_rows):
-            cols = st.columns(cols_per_row)
-            for col_idx in range(cols_per_row):
-                grid_idx = row_idx * cols_per_row + col_idx
-                if grid_idx < num_grids:
-                    grid_config = comparison_df.iloc[grid_idx]["Grid"]
-                    grid_data = breakdown_df[breakdown_df["Grid"] == grid_config]
-
-                    with cols[col_idx]:
-                        fig = create_feature_breakdown_donut(grid_data, grid_config, source_colors=source_colors)
-                        st.plotly_chart(fig, width="stretch")
-
-    with comp_tab3:
-        st.markdown("#### Detailed Feature Count Comparison")
-
-        # Display full comparison table with formatting
-        display_df = comparison_df[
-            [
-                "Grid",
-                "Total Features",
-                "Data Sources",
-                "Inference Cells",
-                "Total Samples",
-            ]
-        ].copy()
-
-        # Format numbers with commas
-        for col in ["Total Features", "Inference Cells", "Total Samples"]:
-            display_df[col] = display_df[col].apply(lambda x: f"{x:,}")
-
-        st.dataframe(display_df, hide_index=True, width="stretch")
+    st.dataframe(display_df, hide_index=True, use_container_width=True)
 
 
 @st.fragment
 def render_feature_count_explorer():
     """Render interactive detailed configuration explorer using fragments."""
-    st.markdown("### Detailed Configuration Explorer")
     st.markdown("Select specific grid configuration and data sources for detailed statistics")
 
     # Grid selection
@@ -250,8 +174,6 @@ def render_feature_count_explorer():
 
     # Show results if at least one member is selected
     if selected_members:
-        st.markdown("---")
-
         # Get statistics from cache (already loaded)
         grid_stats = all_stats[selected_grid_config.id]
 
@@ -301,12 +223,14 @@ def render_feature_count_explorer():
 
         breakdown_df = pd.DataFrame(breakdown_data)
 
-        # Get color palette for data sources
-        n_sources = len(breakdown_df)
-        source_colors = get_palette("data_sources", n_colors=n_sources)
+        # Get all unique data sources and create color map
+        unique_sources = sorted(breakdown_df["Data Source"].unique())
+        n_sources = len(unique_sources)
+        source_color_list = get_palette("data_sources", n_colors=n_sources)
+        source_color_map = dict(zip(unique_sources, source_color_list))
 
         # Create and display pie chart
-        fig = create_feature_distribution_pie(breakdown_df, source_colors=source_colors)
+        fig = create_feature_distribution_pie(breakdown_df, source_color_map=source_color_map)
         st.plotly_chart(fig, width="stretch")
 
         # Show detailed table
@@ -363,38 +287,82 @@ def render_feature_count_explorer():
         st.info("👆 Select at least one data source to see feature statistics")
 
 
-def render_feature_count_section():
-    """Render the feature count section with comparison and explorer."""
-    st.subheader("🔢 Feature Counts by Dataset Configuration")
-
-    st.markdown(
-        """
-        This visualization shows the total number of features that would be generated
-        for different combinations of data sources and grid configurations.
-        """
-    )
-
-    # Static comparison across all grids
-    render_feature_count_comparison()
-
-    st.divider()
-
-    # Interactive explorer for detailed analysis
-    render_feature_count_explorer()
-
-
 def render_dataset_analysis():
     """Render the dataset analysis section with sample and feature counts."""
     st.header("📈 Dataset Analysis")
 
-    # Create tabs for the two different analyses
-    analysis_tabs = st.tabs(["📊 Sample Counts", "🔢 Feature Counts"])
+    # Create tabs for different analysis views
+    analysis_tabs = st.tabs(
+        [
+            "📊 Training Samples",
+            "📈 Dataset Characteristics",
+            "🔍 Feature Breakdown",
+            "⚙️ Configuration Explorer",
+        ]
+    )
 
     with analysis_tabs[0]:
+        st.subheader("Training Samples by Configuration")
         render_sample_count_overview()
 
     with analysis_tabs[1]:
-        render_feature_count_section()
+        st.subheader("Dataset Characteristics Across Grid Configurations")
+        render_feature_count_comparison()
+
+    with analysis_tabs[2]:
+        st.subheader("Feature Breakdown by Data Source")
+        # Get data from cache
+        all_stats = load_all_default_dataset_statistics()
+        comparison_df = DatasetStatistics.get_feature_count_df(all_stats)
+        breakdown_df = DatasetStatistics.get_feature_breakdown_df(all_stats)
+        breakdown_df = breakdown_df.sort_values("Grid_Level_Sort")
+
+        # Get all unique data sources and create color map
+        unique_sources = sorted(breakdown_df["Data Source"].unique())
+        n_sources = len(unique_sources)
+        source_color_list = get_palette("data_sources", n_colors=n_sources)
+        source_color_map = dict(zip(unique_sources, source_color_list))
+
+        st.markdown("Showing percentage contribution of each data source across all grid configurations")
+
+        # Sparse Resolution girds
+        for res in ["sparse", "low", "medium"]:
+            cols = st.columns(2)
+            with cols[0]:
+                grid_configs_res = [gc for gc in grid_configs if gc.res == res and gc.grid == "hex"]
+                for gc in grid_configs_res:
+                    grid_display = gc.display_name
+                    grid_data = breakdown_df[breakdown_df["Grid"] == grid_display]
+                    fig = create_feature_breakdown_donut(grid_data, grid_display, source_color_map=source_color_map)
+                    st.plotly_chart(fig, width="stretch", key=f"donut_{grid_display}")
+            with cols[1]:
+                grid_configs_res = [gc for gc in grid_configs if gc.res == res and gc.grid == "healpix"]
+                for gc in grid_configs_res:
+                    grid_display = gc.display_name
+                    grid_data = breakdown_df[breakdown_df["Grid"] == grid_display]
+                    fig = create_feature_breakdown_donut(grid_data, grid_display, source_color_map=source_color_map)
+                    st.plotly_chart(fig, width="stretch", key=f"donut_{grid_display}")
+
+        # Create donut charts for each grid configuration
+        # num_grids = len(comparison_df)
+        # cols_per_row = 3
+        # num_rows = (num_grids + cols_per_row - 1) // cols_per_row
+
+        # for row_idx in range(num_rows):
+        #     cols = st.columns(cols_per_row)
+        #     for col_idx in range(cols_per_row):
+        #         grid_idx = row_idx * cols_per_row + col_idx
+        #         if grid_idx < num_grids:
+        #             grid_config = comparison_df.iloc[grid_idx]["Grid"]
+        #             grid_data = breakdown_df[breakdown_df["Grid"] == grid_config]
+
+        #             with cols[col_idx]:
+        #                 fig = create_feature_breakdown_donut(grid_data, grid_config, source_color_map=source_color_map)
+        #                 st.plotly_chart(fig, use_container_width=True)
+
+    with analysis_tabs[3]:
+        st.subheader("Interactive Configuration Explorer")
+        render_feature_count_explorer()
 
 
 def render_training_results_summary(training_results):

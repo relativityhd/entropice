@@ -1,12 +1,8 @@
 """Geometry utilities for dashboard visualizations."""
 
+import antimeridian
 import streamlit as st
 from shapely.geometry import shape
-
-try:
-    import antimeridian
-except ImportError:
-    antimeridian = None
 
 
 def fix_hex_geometry(geom):
@@ -23,13 +19,9 @@ def fix_hex_geometry(geom):
         Fixed geometry object with antimeridian issues resolved.
 
     Note:
-        If the antimeridian library is not available or an error occurs,
-        returns the original geometry unchanged.
+        If an error occurs, returns the original geometry unchanged.
 
     """
-    if antimeridian is None:
-        return geom
-
     try:
         return shape(antimeridian.fix_shape(geom))
     except ValueError as e:

@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
 
+from entropice.dashboard.utils.class_ordering import get_ordered_classes, sort_class_series
 from entropice.dashboard.utils.colors import get_palette
 from entropice.dashboard.utils.geometry import fix_hex_geometry
 from entropice.dashboard.utils.loaders import TrainingResult
@@ -64,8 +65,9 @@ def render_class_distribution_histogram(predictions_gdf: gpd.GeoDataFrame, task:
     """
     st.subheader("📊 Predicted Class Distribution")
 
-    # Get class counts
-    class_counts = predictions_gdf["predicted_class"].value_counts().sort_index()
+    # Get class counts and order them properly
+    class_counts = predictions_gdf["predicted_class"].value_counts()
+    class_counts = sort_class_series(class_counts, task)
 
     # Get colors based on task
     categories = class_counts.index.tolist()
@@ -121,7 +123,7 @@ def render_spatial_distribution_stats(predictions_gdf: gpd.GeoDataFrame):
     st.subheader("🌍 Spatial Coverage")
 
     # Calculate spatial extent
-    bounds = predictions_gdf.total_bounds
+    bounds = predictions_gdf.to_crs("EPSG:4326").total_bounds
 
     col1, col2, col3, col4 = st.columns(4)
 
@@ -193,8 +195,8 @@ def render_inference_map(result: TrainingResult):
     col1, col2, col3 = st.columns([2, 2, 1])
 
     with col1:
-        # Get unique classes for filtering
-        all_classes = sorted(preds_gdf["predicted_class"].unique())
+        # Get unique classes for filtering (properly ordered)
+        all_classes = get_ordered_classes(task, preds_gdf["predicted_class"].unique().tolist())
         filter_options = ["All Classes", *all_classes]
 
         selected_filter = st.selectbox(
@@ -240,11 +242,13 @@ def render_inference_map(result: TrainingResult):
     if grid == "hex":
         display_gdf_wgs84["geometry"] = display_gdf_wgs84["geometry"].apply(fix_hex_geometry)
 
-    # Assign colors based on predicted class
-    colors_palette = get_palette(task, len(all_classes))
+    # Assign colors based on predicted class (using canonical ordering)
+    # Get all possible classes for this task to ensure consistent colors
+    canonical_classes = get_ordered_classes(task)
+    colors_palette = get_palette(task, len(canonical_classes))
 
-    # Create color mapping for all classes
-    color_map = {cls: colors_palette[i] for i, cls in enumerate(all_classes)}
+    # Create color mapping for canonical classes
+    color_map = {cls: colors_palette[i] for i, cls in enumerate(canonical_classes)}
 
     # Convert hex colors to RGB
     def hex_to_rgb(hex_color):
@@ -349,8 +353,9 @@ def render_class_comparison(predictions_gdf: gpd.GeoDataFrame, task: str):
     """
     st.subheader("🔍 Class Comparison")
 
-    # Get class distribution
+    # Get class distribution and order properly
     class_counts = predictions_gdf["predicted_class"].value_counts()
+    class_counts = sort_class_series(class_counts, task)
 
     if len(class_counts) < 2:
         st.info("Need at least 2 classes for comparison.")
@@ -362,7 +367,13 @@ def render_class_comparison(predictions_gdf: gpd.GeoDataFrame, task: str):
     with col1:
         st.markdown("**Class Proportions")
 
-        colors = get_palette(task, len(class_counts))
+        # Get colors matching canonical order
+        canonical_classes = get_ordered_classes(task)
+        all_colors = get_palette(task, len(canonical_classes))
+        color_map = {cls: all_colors[i] for i, cls in enumerate(canonical_classes)}
+
+        # Extract colors for available classes in proper order
+        colors = [color_map[cls] for cls in class_counts.index]
 
         fig = go.Figure(
             data=[

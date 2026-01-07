@@ -17,6 +17,7 @@ import json
 from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
+from itertools import product
 from typing import Literal, TypedDict
 
 import cupy as cp
@@ -30,6 +31,7 @@ import xarray as xr
 from rich import pretty, traceback
 from sklearn import set_config
 from sklearn.model_selection import train_test_split
+from stopuhr import stopwatch
 
 import entropice.utils.paths
 from entropice.utils.types import Grid, L2SourceDataset, TargetDataset, Task
@@ -295,6 +297,30 @@ class DatasetEnsemble:
         temporal: Literal["yearly", "seasonal", "shoulder"],
     ) -> pd.DataFrame:
         era5 = self._read_member("ERA5-" + temporal, targets)
+
+        if len(era5["cell_ids"]) == 0:
+            # No data for these cells - create empty DataFrame with expected columns
+            # Use the Dataset metadata to determine column structure
+            variables = list(era5.data_vars)
+            times = era5.coords["time"].to_numpy()
+            time_df = pd.DataFrame({"time": times})
+            time_df.index = pd.DatetimeIndex(times)
+            tempus = _get_era5_tempus(time_df, temporal)
+            unique_tempus = tempus.unique()
+
+            if "aggregations" in era5.dims:
+                aggs_list = era5.coords["aggregations"].to_numpy()
+                expected_cols = [
+                    f"era5_{var}_{t}_{agg}" for var, t, agg in product(variables, unique_tempus, aggs_list)
+                ]
+            else:
+                expected_cols = [f"era5_{var}_{t}" for var, t in product(variables, unique_tempus)]
+
+            return pd.DataFrame(
+                index=targets["cell_id"].values,
+                columns=expected_cols,
+                dtype=float,
+            )
         era5_df = era5.to_dataframe()
         era5_df["t"] = _get_era5_tempus(era5_df, temporal)
         if "aggregations" not in era5.dims:
@@ -303,20 +329,50 @@ class DatasetEnsemble:
         else:
             era5_df = era5_df.pivot_table(index="cell_ids", columns=["t", "aggregations"])
             era5_df.columns = [f"era5_{var}_{t}_{agg}" for var, t, agg in era5_df.columns]
+        # Ensure all target cell_ids are present, fill missing with NaN
+        era5_df = era5_df.reindex(targets["cell_id"].values, fill_value=np.nan)
         return era5_df
 
     def _prep_embeddings(self, targets: gpd.GeoDataFrame) -> pd.DataFrame:
         embeddings = self._read_member("AlphaEarth", targets)["embeddings"]
+
+        if len(embeddings["cell_ids"]) == 0:
+            # No data for these cells - create empty DataFrame with expected columns
+            # Use the Dataset metadata to determine column structure
+            years = embeddings.coords["year"].to_numpy()
+            aggs = embeddings.coords["agg"].to_numpy()
+            bands = embeddings.coords["band"].to_numpy()
+            expected_cols = [f"embeddings_{agg}_{band}_{year}" for year, agg, band in product(years, aggs, bands)]
+            return pd.DataFrame(
+                index=targets["cell_id"].values,
+                columns=expected_cols,
+                dtype=float,
+            )
         embeddings_df = embeddings.to_dataframe(name="value")
         embeddings_df = embeddings_df.pivot_table(index="cell_ids", columns=["year", "agg", "band"], values="value")
         embeddings_df.columns = [f"embeddings_{agg}_{band}_{year}" for year, agg, band in embeddings_df.columns]
+        # Ensure all target cell_ids are present, fill missing with NaN
+        embeddings_df = embeddings_df.reindex(targets["cell_id"].values, fill_value=np.nan)
         return embeddings_df
 
     def _prep_arcticdem(self, targets: gpd.GeoDataFrame) -> pd.DataFrame:
         arcticdem = self._read_member("ArcticDEM", targets)
 
+        if len(arcticdem["cell_ids"]) == 0:
+            # No data for these cells - create empty DataFrame with expected columns
+            # Use the Dataset metadata to determine column structure
+            variables = list(arcticdem.data_vars)
+            aggs = arcticdem.coords["aggregations"].to_numpy()
+            expected_cols = [f"arcticdem_{var}_{agg}" for var, agg in product(variables, aggs)]
+            return pd.DataFrame(
+                index=targets["cell_id"].values,
+                columns=expected_cols,
+                dtype=float,
+            )
         arcticdem_df = arcticdem.to_dataframe().pivot_table(index="cell_ids", columns="aggregations")
         arcticdem_df.columns = [f"arcticdem_{var}_{agg}" for var, agg in arcticdem_df.columns]
+        # Ensure all target cell_ids are present, fill missing with NaN
+        arcticdem_df = arcticdem_df.reindex(targets["cell_id"].values, fill_value=np.nan)
         return arcticdem_df
 
     def get_stats(self) -> DatasetStats:
@@ -374,33 +430,39 @@ class DatasetEnsemble:
         # n: no cache, o: overwrite cache, r: read cache if exists
         cache_file = entropice.utils.paths.get_dataset_cache(self.id(), subset=filter_target_col)
         if cache_mode == "r" and cache_file.exists():
-            dataset = gpd.read_parquet(cache_file)
+            with stopwatch("Loading dataset from cache"):
+                dataset = gpd.read_parquet(cache_file)
             print(
                 f"Loaded cached dataset from {cache_file} with {len(dataset)} samples"
                 f" and {len(dataset.columns)} features."
             )
             return dataset
-        targets = self._read_target()
-        if filter_target_col is not None:
-            targets = targets.loc[targets[filter_target_col]]
-
-        member_dfs = []
-        for member in self.members:
-            if member.startswith("ERA5"):
-                era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-                member_dfs.append(self._prep_era5(targets, era5_agg))
-            elif member == "AlphaEarth":
-                member_dfs.append(self._prep_embeddings(targets))
-            elif member == "ArcticDEM":
-                member_dfs.append(self._prep_arcticdem(targets))
-            else:
-                raise NotImplementedError(f"Member {member} not implemented.")
-
-        dataset = targets.set_index("cell_id").join(member_dfs)
+        with stopwatch("Reading target"):
+            targets = self._read_target()
+            if filter_target_col is not None:
+                targets = targets.loc[targets[filter_target_col]]
+        print(f"Read and filtered target dataset. ({len(targets)} samples)")
+        with stopwatch("Preparing member datasets"):
+            member_dfs = []
+            for member in self.members:
+                if member.startswith("ERA5"):
+                    era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
+                    member_dfs.append(self._prep_era5(targets, era5_agg))
+                elif member == "AlphaEarth":
+                    member_dfs.append(self._prep_embeddings(targets))
+                elif member == "ArcticDEM":
+                    member_dfs.append(self._prep_arcticdem(targets))
+                else:
+                    raise NotImplementedError(f"Member {member} not implemented.")
+        print("Prepared all member datasets. Joining...")
+        with stopwatch("Joining datasets"):
+            dataset = targets.set_index("cell_id").join(member_dfs)
         print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
+        print("Joining complete.")
 
         if cache_mode in ["o", "r"]:
-            dataset.to_parquet(cache_file)
+            with stopwatch("Saving dataset to cache"):
+                dataset.to_parquet(cache_file)
             print(f"Saved dataset to cache at {cache_file}.")
         return dataset
 

@@ -271,7 +271,7 @@ def plot_era5_heatmap(era5_array: xr.DataArray) -> alt.Chart:
     return chart
 
 
-def plot_era5_time_heatmap(era5_array: xr.DataArray) -> alt.Chart:
+def plot_era5_time_heatmap(era5_array: xr.DataArray) -> alt.Chart | None:
     """Create a heatmap showing ERA5 feature weights by variable and year (averaging over season).
 
     This is specifically for seasonal/shoulder data to show temporal trends.

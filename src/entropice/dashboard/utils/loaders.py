@@ -35,6 +35,8 @@ class TrainingResult:
     path: Path
     settings: TrainingSettings
     results: pd.DataFrame
+    metrics: dict[str, float]
+    confusion_matrix: xr.DataArray
     created_at: float
     available_metrics: list[str]
 
@@ -44,23 +46,32 @@ class TrainingResult:
         result_file = result_path / "search_results.parquet"
         preds_file = result_path / "predicted_probabilities.parquet"
         settings_file = result_path / "search_settings.toml"
+        metrics_file = result_path / "test_metrics.toml"
+        confusion_matrix_file = result_path / "confusion_matrix.nc"
         if not result_file.exists():
             raise FileNotFoundError(f"Missing results file in {result_path}")
         if not settings_file.exists():
             raise FileNotFoundError(f"Missing settings file in {result_path}")
         if not preds_file.exists():
             raise FileNotFoundError(f"Missing predictions file in {result_path}")
+        if not metrics_file.exists():
+            raise FileNotFoundError(f"Missing metrics file in {result_path}")
+        if not confusion_matrix_file.exists():
+            raise FileNotFoundError(f"Missing confusion matrix file in {result_path}")
 
         created_at = result_path.stat().st_ctime
         settings = TrainingSettings(**(toml.load(settings_file)["settings"]))
         results = pd.read_parquet(result_file)
-
+        metrics = toml.load(metrics_file)["test_metrics"]
+        confusion_matrix = xr.open_dataarray(confusion_matrix_file, engine="h5netcdf")
         available_metrics = [col.replace("mean_test_", "") for col in results.columns if col.startswith("mean_test_")]
 
         return cls(
             path=result_path,
             settings=settings,
             results=results,
+            metrics=metrics,
+            confusion_matrix=confusion_matrix,
             created_at=created_at,
             available_metrics=available_metrics,
         )
@@ -126,7 +137,7 @@ def load_all_training_results() -> list[TrainingResult]:
         try:
             training_result = TrainingResult.from_path(result_path)
         except FileNotFoundError as e:
-            st.warning(f"Skipping incomplete training result at {result_path}: {e}")
+            st.warning(f"Skipping incomplete training result: {e}")
             continue
         training_results.append(training_result)
 

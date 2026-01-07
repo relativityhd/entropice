@@ -320,6 +320,7 @@ def render_arcticdem_view(ensemble: DatasetEnsemble, arcticdem_ds, targets):
         render_arcticdem_map(arcticdem_ds, targets, ensemble.grid)
 
 
+@st.fragment
 def render_era5_view(ensemble: DatasetEnsemble, era5_data: dict[L2SourceDataset, tuple], targets):
     """Render ERA5 climate data analysis.
 

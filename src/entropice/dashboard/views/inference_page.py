@@ -14,7 +14,6 @@ from entropice.dashboard.plots.inference import (
 from entropice.dashboard.utils.loaders import TrainingResult, load_all_training_results
 
 
-@st.fragment
 def render_sidebar_selection(training_results: list[TrainingResult]) -> TrainingResult:
     """Render sidebar for training run selection.
 
