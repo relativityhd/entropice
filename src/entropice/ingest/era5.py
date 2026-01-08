@@ -734,14 +734,14 @@ def spatial_agg(
             3: _Aggregations.common(),
             4: _Aggregations.common(),
             5: _Aggregations(mean=True),
-            6: "interpolate",
+            6: "interpolate",  # nearest neighbor interpolation
         },
         "healpix": {
             6: _Aggregations.common(),
             7: _Aggregations.common(),
             8: _Aggregations(mean=True),
             9: _Aggregations(mean=True),
-            10: "interpolate",
+            10: "interpolate",  # nearest neighbor interpolation
         },
     }
     aggregations = aggregations_by_gridlevel[grid][level]

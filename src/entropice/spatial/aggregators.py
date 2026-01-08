@@ -368,7 +368,7 @@ def _init_worker(r: xr.Dataset | None):
 def _align_partition(
     grid_partition_gdf: gpd.GeoDataFrame,
     raster: xr.Dataset | Callable[[], xr.Dataset] | None,
-    aggregations: _Aggregations | None,  # None -> Interpolation
+    aggregations: _Aggregations | str,  # str -> Interpolation method
     pxbuffer: int,
 ):
     # ? This function is expected to run inside a worker process
@@ -441,7 +441,7 @@ def _align_partition(
             )
     memprof.log_memory("After reading partial raster", log=False)
 
-    if aggregations is None:
+    if isinstance(aggregations, str):
         cell_ids = grids.convert_cell_ids(grid_partition_gdf)
         if grid_partition_gdf.crs.to_epsg() == 4326:
             centroids = grid_partition_gdf.geometry.apply(antimeridian.fix_shape).apply(antimeridian.centroid)
@@ -453,14 +453,26 @@ def _align_partition(
             cy = centroids.y
         interp_x = xr.DataArray(cx, dims=["cell_ids"], coords={"cell_ids": cell_ids})
         interp_y = xr.DataArray(cy, dims=["cell_ids"], coords={"cell_ids": cell_ids})
-        interp_coords = (
-            {"latitude": interp_y, "longitude": interp_x}
-            if "latitude" in raster.dims and "longitude" in raster.dims
-            else {"y": interp_y, "x": interp_x}
-        )
+        ydim = "latitude" if "latitude" in raster.dims else "y"
+        xdim = "longitude" if "longitude" in raster.dims else "x"
+        interp_coords = {ydim: interp_y, xdim: interp_x}
+
         # ?: Cubic does not work with NaNs in xarray interp
         with stopwatch("Interpolating data to grid centroids", log=False):
-            ongrid = partial_raster.interp(interp_coords, method="linear", kwargs={"fill_value": np.nan})
+            # Fill the nan
+            y_is_rev = partial_raster.indexes[ydim].is_monotonic_decreasing
+            if y_is_rev:
+                partial_raster = partial_raster.sortby(ydim)
+            partial_raster = partial_raster.interpolate_na(
+                dim=ydim,
+                method=aggregations,
+            ).interpolate_na(
+                dim=xdim,
+                method=aggregations,
+            )
+            if y_is_rev:
+                partial_raster = partial_raster.sortby(ydim)
+            ongrid = partial_raster.interp(interp_coords, method=aggregations, kwargs={"fill_value": np.nan})
         memprof.log_memory("After interpolating data", log=False)
     else:
         others_shape = tuple(
@@ -519,7 +531,7 @@ def _align_partition(
 def _align_data(
     grid_gdf: gpd.GeoDataFrame | list[gpd.GeoDataFrame],
     raster: xr.Dataset | Callable[[], xr.Dataset],
-    aggregations: _Aggregations | None,
+    aggregations: _Aggregations | str,
     n_partitions: int | None,
     concurrent_partitions: int,
     pxbuffer: int,
@@ -620,7 +632,7 @@ def _align_data(
 def aggregate_raster_into_grid(
     raster: xr.Dataset | Callable[[], xr.Dataset],
     grid_gdf: gpd.GeoDataFrame | list[gpd.GeoDataFrame],
-    aggregations: _Aggregations | Literal["interpolate"],
+    aggregations: _Aggregations | Literal["nearest", "linear", "cubic", "interpolate"],
     grid: Grid,
     level: int,
     n_partitions: int | None = 20,
@@ -634,7 +646,11 @@ def aggregate_raster_into_grid(
         grid_gdf (gpd.GeoDataFrame | list[gpd.GeoDataFrame]): The grid to aggregate into.
             If a list of GeoDataFrames is provided, each will be processed as a separate partition.
             No further partitioning will be done and the n_partitions argument will be ignored.
-        aggregations (_Aggregations | Literal["interpolate"]): The aggregations to perform.
+        aggregations (_Aggregations | Literal[["nearest", "linear", "cubic", "interpolate"]):
+            The aggregations to perform.
+            If a string is provided, interpolation will be used with the specified method.
+            If "interpolate" is provided, the nearest neighbor interpolation will be used.
+            Supported methods are "nearest", "linear", and "cubic".
         grid (Grid): The type of grid to use.
         level (int): The level of the grid.
         n_partitions (int | None, optional): Number of partitions to divide the grid into. Defaults to 20.
@@ -649,7 +665,7 @@ def aggregate_raster_into_grid(
     ongrid = _align_data(
         grid_gdf,
         raster,
-        aggregations if aggregations != "interpolate" else None,
+        aggregations if aggregations != "interpolate" else "nearest",
         n_partitions=n_partitions,
         concurrent_partitions=concurrent_partitions,
         pxbuffer=pxbuffer,

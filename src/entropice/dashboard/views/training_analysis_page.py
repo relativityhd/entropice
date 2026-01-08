@@ -2,7 +2,9 @@
 
 from typing import cast
 
+import geopandas as gpd
 import streamlit as st
+import xarray as xr
 from stopuhr import stopwatch
 
 from entropice.dashboard.plots.hyperparameter_analysis import (
@@ -20,6 +22,127 @@ from entropice.dashboard.utils.formatters import format_metric_name
 from entropice.dashboard.utils.loaders import TrainingResult, load_all_training_results
 from entropice.dashboard.utils.stats import CVResultsStatistics
 from entropice.utils.types import GridConfig
+
+
+def load_predictions_with_labels(selected_result: TrainingResult) -> gpd.GeoDataFrame | None:
+    """Load predictions and merge with training data to get true labels and split info.
+
+    Args:
+        selected_result: The selected TrainingResult object.
+
+    Returns:
+        GeoDataFrame with predictions, true labels, and split information, or None if unavailable.
+
+    """
+    from sklearn.model_selection import train_test_split
+
+    from entropice.ml.dataset import DatasetEnsemble, bin_values, taskcol
+
+    # Load predictions
+    preds_gdf = selected_result.load_predictions()
+    if preds_gdf is None:
+        return None
+
+    # Create a minimal dataset ensemble to access target data
+    settings = selected_result.settings
+    dataset_ensemble = DatasetEnsemble(
+        grid=settings.grid,
+        level=settings.level,
+        target=settings.target,
+        members=[],  # No feature data needed, just targets
+    )
+
+    # Load target dataset (just labels, no features)
+    with st.spinner("Loading target labels..."):
+        targets = dataset_ensemble._read_target()
+
+    # Get coverage and task columns
+    task_col = taskcol[settings.task][settings.target]
+
+    # Filter for valid labels (same as in _cat_and_split)
+    valid_labels = targets[task_col].notna()
+    filtered_targets = targets.loc[valid_labels].copy()
+
+    # Apply binning to get class labels (same logic as _cat_and_split)
+    if settings.task == "binary":
+        binned = filtered_targets[task_col].map({False: "No RTS", True: "RTS"}).astype("category")
+    elif settings.task == "count":
+        binned = bin_values(filtered_targets[task_col].astype(int), task=settings.task)
+    elif settings.task == "density":
+        binned = bin_values(filtered_targets[task_col], task=settings.task)
+    else:
+        raise ValueError(f"Invalid task: {settings.task}")
+
+    filtered_targets["true_class"] = binned.to_numpy()
+
+    # Recreate the train/test split deterministically (same random_state=42 as in _cat_and_split)
+    _train_idx, test_idx = train_test_split(
+        filtered_targets.index.to_numpy(), test_size=0.2, random_state=42, shuffle=True
+    )
+    filtered_targets["split"] = "train"
+    filtered_targets.loc[test_idx, "split"] = "test"
+    filtered_targets["split"] = filtered_targets["split"].astype("category")
+
+    # Ensure cell_id is available as a column for merging
+    # Check if cell_id already exists, otherwise use the index
+    if "cell_id" not in filtered_targets.columns:
+        filtered_targets = filtered_targets.reset_index().rename(columns={"index": "cell_id"})
+
+    # Merge predictions with labels (inner join to keep only cells with predictions)
+    merged = filtered_targets.merge(preds_gdf[["cell_id", "predicted_class"]], on="cell_id", how="inner")
+    merged_gdf = gpd.GeoDataFrame(merged, geometry="geometry", crs=targets.crs)
+
+    return merged_gdf
+
+
+def compute_confusion_matrix_from_merged_data(
+    merged_data: gpd.GeoDataFrame,
+    split_type: str,
+    label_names: list[str],
+) -> xr.DataArray | None:
+    """Compute confusion matrix from merged predictions and labels.
+
+    Args:
+        merged_data: GeoDataFrame with 'true_class', 'predicted_class', and 'split' columns.
+        split_type: One of 'test', 'train', or 'all'.
+        label_names: List of class label names in order.
+
+    Returns:
+        xarray.DataArray with confusion matrix or None if data unavailable.
+
+    """
+    from sklearn.metrics import confusion_matrix
+
+    # Filter by split type
+    if split_type == "train":
+        data = merged_data[merged_data["split"] == "train"]
+    elif split_type == "test":
+        data = merged_data[merged_data["split"] == "test"]
+    elif split_type == "all":
+        data = merged_data
+    else:
+        raise ValueError(f"Invalid split_type: {split_type}")
+
+    if len(data) == 0:
+        st.warning(f"No data available for {split_type} split.")
+        return None
+
+    # Get true and predicted labels
+    y_true = data["true_class"].to_numpy()
+    y_pred = data["predicted_class"].to_numpy()
+
+    # Compute confusion matrix
+    cm = confusion_matrix(y_true, y_pred, labels=label_names)
+
+    # Create xarray DataArray
+    cm_xr = xr.DataArray(
+        cm,
+        dims=["true_label", "predicted_label"],
+        coords={"true_label": label_names, "predicted_label": label_names},
+        name="confusion_matrix",
+    )
+
+    return cm_xr
 
 
 def render_analysis_settings_sidebar(training_results: list[TrainingResult]) -> tuple[TrainingResult, str, str, int]:
@@ -233,21 +356,56 @@ def render_cv_statistics_section(selected_result, selected_metric):
             )
 
 
-def render_confusion_matrix_section(selected_result: TrainingResult):
+@st.fragment
+def render_confusion_matrix_section(selected_result: TrainingResult, merged_predictions: gpd.GeoDataFrame | None):
     """Render confusion matrix visualization and analysis.
 
     Args:
         selected_result: The selected TrainingResult object.
+        merged_predictions: GeoDataFrame with predictions merged with true labels and split info.
 
     """
     st.header("🎲 Confusion Matrix")
-    st.caption("Detailed breakdown of predictions on the test set")
+    st.caption("Detailed breakdown of predictions")
 
-    if selected_result.confusion_matrix is None:
-        st.warning("No confusion matrix available for this training run.")
-        return
+    # Add selector for confusion matrix type
+    cm_type = st.selectbox(
+        "Select Data Split",
+        options=["test", "train", "all"],
+        format_func=lambda x: {"test": "Test Set", "train": "CV Set (Train Split)", "all": "All Available Data"}[x],
+        help="Choose which data split to display the confusion matrix for",
+        key="cm_split_select",
+    )
 
-    render_confusion_matrix_heatmap(selected_result.confusion_matrix, selected_result.settings.task)
+    # Get label names from settings
+    label_names = selected_result.settings.classes
+
+    # Compute or load confusion matrix based on selection
+    if cm_type == "test":
+        if selected_result.confusion_matrix is None:
+            st.warning("No confusion matrix available for the test set.")
+            return
+        cm = selected_result.confusion_matrix
+        st.info("📊 Showing confusion matrix for the **Test Set** (held-out data, never used during training)")
+    else:
+        if merged_predictions is None:
+            st.warning("Predictions data not available. Cannot compute confusion matrix.")
+            return
+
+        with st.spinner(f"Computing confusion matrix for {cm_type} split..."):
+            cm = compute_confusion_matrix_from_merged_data(merged_predictions, cm_type, label_names)
+        if cm is None:
+            return
+
+        if cm_type == "train":
+            st.info(
+                "📊 Showing confusion matrix for the **CV Set (Train Split)** "
+                "(data used during hyperparameter search cross-validation)"
+            )
+        else:  # all
+            st.info("📊 Showing confusion matrix for **All Available Data** (combined train and test splits)")
+
+    render_confusion_matrix_heatmap(cm, selected_result.settings.task)
 
 
 def render_parameter_space_section(selected_result, selected_metric):
@@ -374,6 +532,9 @@ def render_training_analysis_page():
             return
         selected_result, selected_metric, refit_metric, top_n = selection_result
 
+    # Load predictions with labels once (used by confusion matrix and map)
+    merged_predictions = load_predictions_with_labels(selected_result)
+
     # Main content area
     results = selected_result.results
     settings = selected_result.settings
@@ -389,7 +550,7 @@ def render_training_analysis_page():
     st.divider()
 
     # Confusion Matrix Section
-    render_confusion_matrix_section(selected_result)
+    render_confusion_matrix_section(selected_result, merged_predictions)
 
     st.divider()
 
@@ -400,9 +561,10 @@ def render_training_analysis_page():
 
     st.divider()
 
-    # Confusion Matrix Map Section
-    st.header("🗺️ Prediction Results Map")
-    render_confusion_matrix_map(selected_result.path, settings)
+    # Prediction Analysis Map Section
+    st.header("🗺️ Model Performance Map")
+    st.caption("Interactive 3D map showing prediction correctness across the training dataset")
+    render_confusion_matrix_map(selected_result.path, settings, merged_predictions)
 
     st.divider()
 

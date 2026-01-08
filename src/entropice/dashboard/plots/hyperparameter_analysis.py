@@ -9,11 +9,11 @@ import numpy as np
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
+import xarray as xr
 
 from entropice.dashboard.utils.class_ordering import get_ordered_classes
 from entropice.dashboard.utils.colors import get_cmap, get_palette
 from entropice.dashboard.utils.geometry import fix_hex_geometry
-from entropice.ml.dataset import DatasetEnsemble
 from entropice.ml.training import TrainingSettings
 
 
@@ -1154,72 +1154,35 @@ def render_top_configurations(results: pd.DataFrame, metric: str, top_n: int = 1
 
 
 @st.fragment
-def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
-    """Render 3D pydeck map showing prediction results.
+def render_confusion_matrix_map(
+    result_path: Path, settings: TrainingSettings, merged_predictions: gpd.GeoDataFrame | None = None
+):
+    """Render 3D pydeck map showing model performance on training data.
 
-    Uses true labels for elevation (height) and different shades of red for incorrect predictions
-    based on the predicted class.
+    Displays cells from the training dataset with predictions, colored by correctness.
+    Uses true labels for elevation (height) and different shades of red for incorrect predictions.
 
     Args:
-        result_path: Path to the training result directory.
+        result_path: Path to the training result directory (not used, kept for compatibility).
         settings: Settings dictionary containing grid, level, task, and target information.
+        merged_predictions: GeoDataFrame with predictions, true labels, and split info.
 
     """
-    st.subheader("🗺️ Prediction Results Map")
-
-    # Load predicted probabilities
-    preds_file = result_path / "predicted_probabilities.parquet"
-    if not preds_file.exists():
-        st.warning("No predicted probabilities found for this training run.")
+    if merged_predictions is None:
+        st.warning("Prediction data not available. Cannot display map.")
         return
 
-    preds_gdf = gpd.read_parquet(preds_file)
-
-    # Get task and target information from settings
-    task = settings.task
-    target = settings.target
+    # Get grid type and task from settings
     grid = settings.grid
-    level = settings.level
+    task = settings.task
 
-    # Create dataset ensemble to get true labels
-    # We need to load the target data to get true labels
-    try:
-        ensemble = DatasetEnsemble(
-            grid=grid,
-            level=level,
-            target=target,
-            members=[],  # We don't need feature data, just target
-        )
-        training_data = ensemble.create_cat_training_dataset(task=task, device="cpu")
-    except Exception as e:
-        st.error(f"Error loading training data: {e}")
-        return
-
-    # Get all cells from the complete dataset (not just test split)
-    # Use the full dataset which includes both train and test splits
-    all_cells = training_data.dataset.copy()
-
-    # Merge predictions with true labels
-    # Reset index to avoid ambiguity between index and column
-    labeled_gdf = all_cells.reset_index().rename(columns={"index": "cell_id"})
-    labeled_gdf["true_class"] = training_data.y.binned.loc[all_cells.index].to_numpy()
-
-    # Merge with predictions - use left join to keep all cells
-    merged_df = labeled_gdf.merge(preds_gdf[["cell_id", "predicted_class"]], on="cell_id", how="left")
-    merged = gpd.GeoDataFrame(merged_df, geometry="geometry", crs=labeled_gdf.crs)
-
-    # Mark which cells have predictions (test split) vs not (training split)
-    merged["in_test_split"] = merged["predicted_class"].notna()
-
-    # For cells without predictions (training split), use true class as predicted class for visualization
-    merged["predicted_class"] = merged["predicted_class"].fillna(merged["true_class"])
+    # Use the merged predictions which already have true labels, predictions, and split info
+    merged = merged_predictions.copy()
+    merged["is_correct"] = merged["true_class"] == merged["predicted_class"]
 
     if len(merged) == 0:
-        st.warning("No matching predictions found for labeled cells.")
+        st.warning("No predictions found for labeled cells.")
         return
-
-    # Mark correct vs incorrect predictions (only meaningful for test split)
-    merged["is_correct"] = merged["true_class"] == merged["predicted_class"]
 
     # Get ordered class labels for the task
     ordered_classes = get_ordered_classes(task)
@@ -1228,50 +1191,54 @@ def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
     col1, col2, col3 = st.columns([2, 1, 1])
 
     with col1:
-        # Filter by prediction correctness and split
-        categories = ["All", "Test Split Only", "Training Split Only", "Correct (Test)", "Incorrect (Test)"]
-
-        selected_category = st.selectbox(
-            "Filter by Category",
-            options=categories,
-            key="confusion_map_category",
+        # Split selector (similar to confusion matrix)
+        split_type = st.selectbox(
+            "Select Data Split",
+            options=["test", "train", "all"],
+            format_func=lambda x: {"test": "Test Set", "train": "Training Set (CV)", "all": "All Data"}[x],
+            help="Choose which data split to display on the map",
+            key="prediction_map_split_select",
         )
 
     with col2:
+        # Color scheme selector
+        show_only_incorrect = st.checkbox(
+            "Highlight Errors Only",
+            value=False,
+            help="Show only incorrect predictions in red, hide correct ones",
+            key="prediction_map_errors_only",
+        )
+
+    with col3:
         opacity = st.slider(
             "Opacity",
             min_value=0.1,
             max_value=1.0,
             value=0.7,
             step=0.1,
-            key="confusion_map_opacity",
+            key="prediction_map_opacity",
         )
 
-    with col3:
-        line_width = st.slider(
-            "Line Width",
-            min_value=0.5,
-            max_value=3.0,
-            value=1.0,
-            step=0.5,
-            key="confusion_map_line_width",
-        )
-
-    # Filter data if needed
-    if selected_category == "Test Split Only":
-        display_gdf = merged[merged["in_test_split"]].copy()
-    elif selected_category == "Training Split Only":
-        display_gdf = merged[~merged["in_test_split"]].copy()
-    elif selected_category == "Correct (Test)":
-        display_gdf = merged[merged["is_correct"] & merged["in_test_split"]].copy()
-    elif selected_category == "Incorrect (Test)":
-        display_gdf = merged[~merged["is_correct"] & merged["in_test_split"]].copy()
-    else:  # "All"
+    # Filter data by split
+    if split_type == "test":
+        display_gdf = merged[merged["split"] == "test"].copy()
+        split_caption = "Test Set (held-out data)"
+    elif split_type == "train":
+        display_gdf = merged[merged["split"] == "train"].copy()
+        split_caption = "Training Set (CV data)"
+    else:  # "all"
         display_gdf = merged.copy()
+        split_caption = "All Available Data"
+
+    # Optionally filter to show only incorrect predictions
+    if show_only_incorrect:
+        display_gdf = display_gdf[~display_gdf["is_correct"]].copy()
 
     if len(display_gdf) == 0:
-        st.warning(f"No cells found for category: {selected_category}")
+        st.warning(f"No cells found for {split_caption}.")
         return
+
+    st.caption(f"📍 Showing {len(display_gdf)} cells from {split_caption}")
 
     # Convert to WGS84 for pydeck
     display_gdf_wgs84 = display_gdf.to_crs("EPSG:4326")
@@ -1303,12 +1270,12 @@ def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
 
     display_gdf_wgs84["fill_color"] = display_gdf_wgs84.apply(get_color, axis=1)
 
-    # Add line color based on split: blue for test split, orange for training split
+    # Add line color based on split: blue for test, orange for train
     def get_line_color(row):
-        if row["in_test_split"]:
+        if row["split"] == "test":
             return [52, 152, 219]  # Blue for test split
         else:
-            return [230, 126, 34]  # Orange for training split
+            return [230, 126, 34]  # Orange for train split
 
     display_gdf_wgs84["line_color"] = display_gdf_wgs84.apply(get_line_color, axis=1)
 
@@ -1329,18 +1296,15 @@ def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
     geojson_data = []
     for _, row in display_gdf_wgs84.iterrows():
         # Determine split and status for tooltip
-        split_name = "Test Split" if row["in_test_split"] else "Training Split"
-        if row["in_test_split"]:
-            status = "✓ Correct" if row["is_correct"] else "✗ Incorrect"
-        else:
-            status = "(No prediction - training data)"
+        split_name = "Test" if row["split"] == "test" else "Training (CV)"
+        status = "✓ Correct" if row["is_correct"] else "✗ Incorrect"
 
         feature = {
             "type": "Feature",
             "geometry": row["geometry"].__geo_interface__,
             "properties": {
-                "true_class": str(row["true_class"]),
-                "predicted_class": str(row["predicted_class"]) if row["in_test_split"] else "N/A",
+                "true_label": str(row["true_class"]),
+                "predicted_label": str(row["predicted_class"]),
                 "is_correct": bool(row["is_correct"]),
                 "split": split_name,
                 "status": status,
@@ -1362,7 +1326,7 @@ def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
         wireframe=False,
         get_fill_color="properties.fill_color",
         get_line_color="properties.line_color",
-        line_width_min_pixels=line_width,
+        line_width_min_pixels=2,
         get_elevation="properties.elevation",
         elevation_scale=500000,
         pickable=True,
@@ -1376,10 +1340,10 @@ def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
         layers=[layer],
         initial_view_state=view_state,
         tooltip={
-            "html": "<b>Split:</b> {split}<br/>"
-            "<b>True Label:</b> {true_class}<br/>"
-            "<b>Predicted Label:</b> {predicted_class}<br/>"
-            "<b>Status:</b> {status}",
+            "html": "<b>Status:</b> {status}<br/>"
+            "<b>True Label:</b> {true_label}<br/>"
+            "<b>Predicted Label:</b> {predicted_label}<br/>"
+            "<b>Split:</b> {split}",
             "style": {"backgroundColor": "steelblue", "color": "white"},
         },
         map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
@@ -1388,102 +1352,91 @@ def render_confusion_matrix_map(result_path: Path, settings: TrainingSettings):
     # Render the map
     st.pydeck_chart(deck)
 
-    # Show statistics
-    col1, col2, col3, col4 = st.columns(4)
+    # Show statistics for displayed data
+    col1, col2, col3 = st.columns(3)
 
     with col1:
-        st.metric("Total Labeled Cells", len(merged))
+        st.metric("Cells Displayed", len(display_gdf))
 
     with col2:
-        test_count = len(merged[merged["in_test_split"]])
-        st.metric("Test Split", test_count)
+        correct = len(display_gdf[display_gdf["is_correct"]])
+        st.metric("Correct Predictions", correct)
 
     with col3:
-        train_count = len(merged[~merged["in_test_split"]])
-        st.metric("Training Split", train_count)
-
-    with col4:
-        test_cells = merged[merged["in_test_split"]]
-        if len(test_cells) > 0:
-            correct = len(test_cells[test_cells["is_correct"]])
-            accuracy = correct / len(test_cells)
-            st.metric("Test Accuracy", f"{accuracy:.2%}")
+        if len(display_gdf) > 0:
+            accuracy = correct / len(display_gdf)
+            st.metric("Accuracy", f"{accuracy:.2%}")
         else:
-            st.metric("Test Accuracy", "N/A")
+            st.metric("Accuracy", "N/A")
 
     # Add legend
     with st.expander("Legend", expanded=True):
-        # Split indicators (border colors)
-        st.markdown("**Data Split (Border Color):**")
+        st.markdown("**Fill Color (Prediction Correctness):**")
 
-        test_count = len(merged[merged["in_test_split"]])
-        train_count = len(merged[~merged["in_test_split"]])
-
-        st.markdown(
-            f'<div style="display: flex; align-items: center; margin-bottom: 4px;">'
-            f'<div style="width: 20px; height: 20px; background-color: #333; '
-            f'border: 2px solid rgb(52, 152, 219); margin-right: 8px; flex-shrink: 0;"></div>'
-            f"<span><b>Test Split</b> ({test_count} cells, {test_count / len(merged) * 100:.1f}%)</span></div>",
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            f'<div style="display: flex; align-items: center; margin-bottom: 12px;">'
-            f'<div style="width: 20px; height: 20px; background-color: #333; '
-            f'border: 2px solid rgb(230, 126, 34); margin-right: 8px; flex-shrink: 0;"></div>'
-            f"<span><b>Training Split</b> ({train_count} cells, {train_count / len(merged) * 100:.1f}%)</span></div>",
-            unsafe_allow_html=True,
-        )
-
-        st.markdown("---")
-        st.markdown("**Fill Color (Prediction Results):**")
-
-        # Correct predictions (test split only)
-        test_cells = merged[merged["in_test_split"]]
-        correct = len(test_cells[test_cells["is_correct"]]) if len(test_cells) > 0 else 0
-        incorrect = len(test_cells[~test_cells["is_correct"]]) if len(test_cells) > 0 else 0
+        # Correct predictions
+        correct_count = len(display_gdf[display_gdf["is_correct"]])
+        incorrect_count = len(display_gdf[~display_gdf["is_correct"]])
 
         st.markdown(
             f'<div style="display: flex; align-items: center; margin-bottom: 8px;">'
             f'<div style="width: 20px; height: 20px; background-color: rgb(46, 204, 113); '
             f'margin-right: 8px; border: 1px solid #ccc; flex-shrink: 0;"></div>'
-            f"<span><b>Correct Predictions (Test)</b> ({correct} cells, {correct / len(test_cells) * 100 if len(test_cells) > 0 else 0:.1f}%)</span></div>",
+            f"<span><b>Correct Predictions</b> ({correct_count} cells, "
+            f"{correct_count / len(display_gdf) * 100 if len(display_gdf) > 0 else 0:.1f}%)</span></div>",
             unsafe_allow_html=True,
         )
 
         # Incorrect predictions by predicted class (shades of red)
-        st.markdown(
-            f"<b>Incorrect Predictions by Predicted Class (Test)</b> ({incorrect} cells):", unsafe_allow_html=True
-        )
+        if incorrect_count > 0:
+            st.markdown(
+                f"<b>Incorrect Predictions by Predicted Class</b> ({incorrect_count} cells):", unsafe_allow_html=True
+            )
 
-        for class_idx, class_label in enumerate(ordered_classes):
-            # Get count of incorrect predictions for this predicted class (test split only)
-            count = len(test_cells[(~test_cells["is_correct"]) & (test_cells["predicted_class"] == class_label)])
-            if count > 0:
-                # Get color for this predicted class
-                color_value = red_cmap(class_idx / max(n_classes - 1, 1))
-                rgb = [int(color_value[0] * 255), int(color_value[1] * 255), int(color_value[2] * 255)]
+            for class_idx, class_label in enumerate(ordered_classes):
+                # Get count of incorrect predictions for this predicted class
+                count = len(display_gdf[(~display_gdf["is_correct"]) & (display_gdf["predicted_class"] == class_label)])
+                if count > 0:
+                    # Get color for this predicted class
+                    color_value = red_cmap(class_idx / max(n_classes - 1, 1))
+                    rgb = [int(color_value[0] * 255), int(color_value[1] * 255), int(color_value[2] * 255)]
 
-                percentage = count / incorrect * 100 if incorrect > 0 else 0
+                    percentage = count / incorrect_count * 100
 
-                st.markdown(
-                    f'<div style="display: flex; align-items: center; margin-bottom: 4px; margin-left: 20px;">'
-                    f'<div style="width: 20px; height: 20px; background-color: rgb({rgb[0]}, {rgb[1]}, {rgb[2]}); '
-                    f'margin-right: 8px; border: 1px solid #ccc; flex-shrink: 0;"></div>'
-                    f"<span>Predicted as <i>{class_label}</i>: {count} ({percentage:.1f}%)</span></div>",
-                    unsafe_allow_html=True,
-                )
-
-        # Note about training split
-        st.markdown(
-            f'<div style="margin-top: 8px; font-style: italic; color: #888;">'
-            f"Note: Training split cells ({train_count}) are shown with their true labels (green fill) "
-            f"since predictions are only available for the test split.</div>",
-            unsafe_allow_html=True,
-        )
+                    st.markdown(
+                        f'<div style="display: flex; align-items: center; margin-bottom: 4px; margin-left: 20px;">'
+                        f'<div style="width: 20px; height: 20px; background-color: rgb({rgb[0]}, {rgb[1]}, {rgb[2]}); '
+                        f'margin-right: 8px; border: 1px solid #ccc; flex-shrink: 0;"></div>'
+                        f"<span>Predicted as <i>{class_label}</i>: {count} ({percentage:.1f}%)</span></div>",
+                        unsafe_allow_html=True,
+                    )
 
         st.markdown("---")
-        st.markdown("**Elevation (3D):**")
+        st.markdown("**Border Color (Data Split):**")
+
+        # Count by split in displayed data
+        test_in_display = len(display_gdf[display_gdf["split"] == "test"])
+        train_in_display = len(display_gdf[display_gdf["split"] == "train"])
+
+        if test_in_display > 0:
+            st.markdown(
+                f'<div style="display: flex; align-items: center; margin-bottom: 4px;">'
+                f'<div style="width: 20px; height: 20px; background-color: #333; '
+                f'border: 2px solid rgb(52, 152, 219); margin-right: 8px; flex-shrink: 0;"></div>'
+                f"<span><b>Test Split</b> ({test_in_display} cells)</span></div>",
+                unsafe_allow_html=True,
+            )
+
+        if train_in_display > 0:
+            st.markdown(
+                f'<div style="display: flex; align-items: center; margin-bottom: 4px;">'
+                f'<div style="width: 20px; height: 20px; background-color: #333; '
+                f'border: 2px solid rgb(230, 126, 34); margin-right: 8px; flex-shrink: 0;"></div>'
+                f"<span><b>Training Split</b> ({train_in_display} cells)</span></div>",
+                unsafe_allow_html=True,
+            )
+
+        st.markdown("---")
+        st.markdown("**Elevation (3D Height):**")
 
         # Show elevation mapping for each true class
         st.markdown("Height represents the <b>true label</b>:", unsafe_allow_html=True)
@@ -1514,13 +1467,23 @@ def render_confusion_matrix_heatmap(confusion_matrix: "xr.DataArray", task: str)
     true_labels = confusion_matrix.coords["true_label"].values
     pred_labels = confusion_matrix.coords["predicted_label"].values
 
-    # For binary classification, map 0/1 to No-RTS/RTS
-    if task == "binary":
+    # Check if labels are already strings (from predictions) or numeric (from stored confusion matrices)
+    first_true_label = true_labels[0]
+    is_string_labels = isinstance(first_true_label, str) or (
+        hasattr(first_true_label, "dtype") and first_true_label.dtype.kind in ("U", "O")
+    )
+
+    if is_string_labels:
+        # Labels are already string labels, use them directly
+        true_labels_str = [str(label) for label in true_labels]
+        pred_labels_str = [str(label) for label in pred_labels]
+    elif task == "binary":
+        # Numeric binary labels - map 0/1 to No-RTS/RTS
         label_map = {0: "No-RTS", 1: "RTS"}
         true_labels_str = [label_map.get(int(label), str(label)) for label in true_labels]
         pred_labels_str = [label_map.get(int(label), str(label)) for label in pred_labels]
     else:
-        # For multiclass, use numeric labels as is
+        # Numeric multiclass labels - use as is
         true_labels_str = [str(label) for label in true_labels]
         pred_labels_str = [str(label) for label in pred_labels]
 

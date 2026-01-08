@@ -8,8 +8,8 @@ import cupy as cp
 import cyclopts
 import pandas as pd
 import toml
+import torch
 import xarray as xr
-from array_api_compat import get_namespace
 from cuml.ensemble import RandomForestClassifier
 from cuml.neighbors import KNeighborsClassifier
 from entropy import ESPAClassifier
@@ -233,10 +233,9 @@ def random_cv(
     # Compute predictions on the test set
     y_pred = best_estimator.predict(training_data.X.test)
     labels = list(range(len(training_data.y.labels)))
-    xp = get_namespace(y_test)
-    y_test = xp.as_array(y_test)
-    y_pred = xp.as_array(y_pred)
-    labels = xp.as_array(labels)
+    y_test = torch.asarray(y_test, device="cuda")
+    y_pred = torch.asarray(y_pred, device="cuda")
+    labels = torch.asarray(labels, device="cuda")
 
     test_metrics = {metric: _metric_functions[metric](y_test, y_pred) for metric in metrics}
 
@@ -244,7 +243,7 @@ def random_cv(
     cm = confusion_matrix(y_test, y_pred, labels=labels)
     label_names = [training_data.y.labels[i] for i in range(len(training_data.y.labels))]
     cm = xr.DataArray(
-        xp.as_numpy(cm),
+        cm.cpu().numpy(),
         dims=["true_label", "predicted_label"],
         coords={"true_label": label_names, "predicted_label": label_names},
         name="confusion_matrix",

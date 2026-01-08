@@ -41,7 +41,6 @@ def get_members_from_settings(settings) -> list[L2SourceDataset]:
     return settings.members
 
 
-@st.fragment
 def render_sidebar_selection(training_results: list[TrainingResult]) -> TrainingResult:
     """Render sidebar for training run selection.
 
