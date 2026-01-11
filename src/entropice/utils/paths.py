@@ -15,8 +15,9 @@ DATA_DIR = Path("/raid/scratch/tohoel001/data/entropice")  # Temporary hardcodin
 
 GRIDS_DIR = DATA_DIR / "grids"
 FIGURES_DIR = Path("figures")
-RTS_DIR = DATA_DIR / "darts-rts"
-RTS_LABELS_DIR = DATA_DIR / "darts-rts-mllabels"
+DARTS_V1_DIR = DATA_DIR / "darts-v1"
+DARTS_V2_DIR = DATA_DIR / "darts-v2"
+DARTS_MLLABELS_DIR = DATA_DIR / "darts-mllabels"
 ERA5_DIR = DATA_DIR / "era5"
 ARCTICDEM_DIR = DATA_DIR / "arcticdem"
 EMBEDDINGS_DIR = DATA_DIR / "embeddings"
@@ -27,7 +28,9 @@ RESULTS_DIR = DATA_DIR / "results"
 
 GRIDS_DIR.mkdir(parents=True, exist_ok=True)
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
-RTS_DIR.mkdir(parents=True, exist_ok=True)
+DARTS_V1_DIR.mkdir(parents=True, exist_ok=True)
+DARTS_V2_DIR.mkdir(parents=True, exist_ok=True)
+DARTS_MLLABELS_DIR.mkdir(parents=True, exist_ok=True)
 ERA5_DIR.mkdir(parents=True, exist_ok=True)
 ARCTICDEM_DIR.mkdir(parents=True, exist_ok=True)
 EMBEDDINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -38,10 +41,6 @@ DATASET_ENSEMBLES_DIR.mkdir(parents=True, exist_ok=True)
 
 
 watermask_file = WATERMASK_DIR / "simplified_water_polygons.shp"
-
-dartsl2_file = RTS_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
-dartsl2_cov_file = RTS_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
-darts_ml_training_labels_repo = RTS_LABELS_DIR / "ML_training_labels" / "retrogressive_thaw_slumps"
 
 
 def _get_gridname(grid: Grid, level: int) -> str:
@@ -60,13 +59,18 @@ def get_grid_viz_file(grid: Grid, level: int) -> Path:
     return vizfile
 
 
-def get_darts_rts_file(grid: Grid, level: int, labels: bool = False) -> Path:
+def get_darts_file(grid: Grid, level: int, version: Literal["v1", "v1-l3", "v2", "v2-l3", "mllabels"]) -> Path:
     gridname = _get_gridname(grid, level)
-    if labels:
-        rtsfile = RTS_LABELS_DIR / f"{gridname}_darts-mllabels.parquet"
-    else:
-        rtsfile = RTS_DIR / f"{gridname}_darts.parquet"
-    return rtsfile
+    match version:
+        case "v1" | "v1-l3":
+            darts_file = DARTS_V1_DIR / f"{gridname}_darts-{version}.zarr"
+        case "v2" | "v2-l3":
+            darts_file = DARTS_V2_DIR / f"{gridname}_darts-{version}.zarr"
+        case "mllabels":
+            darts_file = DARTS_MLLABELS_DIR / f"{gridname}_darts-{version}.zarr"
+        case _:
+            raise ValueError(f"Unknown DARTS version: {version}")
+    return darts_file
 
 
 def get_annual_embeddings_file(grid: Grid, level: int, year: int) -> Path:
@@ -85,13 +89,20 @@ def get_era5_stores(
     agg: Literal["daily", "monthly", "summer", "winter", "yearly", "seasonal", "shoulder"] = "daily",
     grid: Grid | None = None,
     level: int | None = None,
+    temporal: Literal["synopsis"] | None = None,
 ) -> Path:
-    if grid is None or level is None:
-        (ERA5_DIR / "intermediate").mkdir(parents=True, exist_ok=True)
-        return ERA5_DIR / "intermediate" / f"{agg}_climate.zarr"
+    pdir = ERA5_DIR
+    if temporal is not None:
+        agg += f"_{temporal}"  # ty:ignore[invalid-assignment]
+    fname = f"{agg}_climate.zarr"
 
-    gridname = _get_gridname(grid, level)
-    aligned_path = ERA5_DIR / f"{gridname}_{agg}_climate.zarr"
+    if grid is None or level is None:
+        pdir = pdir / "intermediate"
+        pdir.mkdir(parents=True, exist_ok=True)
+    else:
+        gridname = _get_gridname(grid, level)
+        fname = f"{gridname}_{fname}"
+    aligned_path = pdir / fname
     return aligned_path
 
 
@@ -122,6 +133,12 @@ def get_dataset_cache(eid: str, subset: str | None = None, batch: tuple[int, int
     return cache_file
 
 
+def get_features_cache(ensemble_id: str, cells_hash: str) -> Path:
+    cache_dir = DATASET_ENSEMBLES_DIR / "cache" / "features" / ensemble_id
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir / f"cells_{cells_hash}.parquet"
+
+
 def get_cv_results_dir(
     name: str,
     grid: Grid,
@@ -131,5 +148,17 @@ def get_cv_results_dir(
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     results_dir = RESULTS_DIR / f"{gridname}_{name}_cv{now}_{task}"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    return results_dir
+
+
+def get_autogluon_results_dir(
+    grid: Grid,
+    level: int,
+    task: Task,
+) -> Path:
+    gridname = _get_gridname(grid, level)
+    now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    results_dir = RESULTS_DIR / f"{gridname}_autogluon_{now}_{task}"
     results_dir.mkdir(parents=True, exist_ok=True)
     return results_dir

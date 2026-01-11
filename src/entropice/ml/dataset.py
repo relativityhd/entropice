@@ -1,4 +1,4 @@
-# ruff: noqa: N806
+# ruff: noqa: N806, D105
 """Training dataset preparation and model training.
 
 Naming conventions:
@@ -16,9 +16,9 @@ import hashlib
 import json
 from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import product
-from typing import Literal, TypedDict
+from typing import Literal, cast
 
 import cupy as cp
 import cyclopts
@@ -33,8 +33,9 @@ from sklearn import set_config
 from sklearn.model_selection import train_test_split
 from stopuhr import stopwatch
 
+import entropice.spatial.grids
 import entropice.utils.paths
-from entropice.utils.types import Grid, L2SourceDataset, TargetDataset, Task
+from entropice.utils.types import Grid, L2SourceDataset, TargetDataset, Task, TemporalMode
 
 traceback.install()
 pretty.install()
@@ -44,42 +45,53 @@ set_config(array_api_dispatch=True)
 sns.set_theme("talk", "whitegrid")
 
 
-covcol: dict[TargetDataset, str] = {
-    "darts_rts": "darts_has_coverage",
-    "darts_mllabels": "dartsml_has_coverage",
-}
+def _unstack_era5_time(era5: xr.Dataset, aggregation: Literal["yearly", "seasonal", "shoulder"]) -> xr.Dataset:
+    # In the yearly case, no unstacking is necessary, we can just rename the time dimension to year and change the coord
+    if aggregation == "yearly":
+        era5 = era5.rename({"time": "year"})
+        era5.coords["year"] = era5["year"].dt.year
+        return era5
 
-taskcol: dict[Task, dict[TargetDataset, str]] = {
-    "binary": {
-        "darts_rts": "darts_has_rts",
-        "darts_mllabels": "dartsml_has_rts",
-    },
-    "count": {
-        "darts_rts": "darts_rts_count",
-        "darts_mllabels": "dartsml_rts_count",
-    },
-    "density": {
-        "darts_rts": "darts_rts_density",
-        "darts_mllabels": "dartsml_rts_density",
-    },
-}
+    # Make the time index a MultiIndex of year and month
+    era5.coords["year"] = era5.time.dt.year
+    era5.coords["month"] = era5.time.dt.month
+    era5["time"] = pd.MultiIndex.from_arrays(
+        [
+            era5.time.dt.year.values,  # noqa: PD011
+            era5.time.dt.month.values,  # noqa: PD011
+        ],
+        names=("year", "month"),
+    )
+    era5 = era5.unstack("time")  # noqa: PD010
+    seasons = {10: "winter", 4: "summer"}
+    shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
+    month_map = seasons if aggregation == "seasonal" else shoulder_seasons
+    era5.coords["month"] = era5["month"].to_series().map(month_map)
+    return era5
 
 
-def _get_era5_tempus(df: pd.DataFrame, temporal: Literal["yearly", "seasonal", "shoulder"]):
-    time_index = pd.DatetimeIndex(df.index.get_level_values("time"))
-    if temporal == "yearly":
-        return time_index.year
-    elif temporal == "seasonal":
-        seasons = {10: "winter", 4: "summer"}
-        return time_index.month.map(lambda x: seasons.get(x)).str.cat(time_index.year.astype(str), sep="_")
-    elif temporal == "shoulder":
-        shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
-        return time_index.month.map(lambda x: shoulder_seasons.get(x)).str.cat(time_index.year.astype(str), sep="_")
+def _collapse_to_dataframe(ds: xr.Dataset | xr.DataArray) -> pd.DataFrame:
+    collapsed = ds.to_dataframe()
+    # Make a dummy row to avoid empty dataframe issues
+    use_dummy = collapsed.shape[0] == 0
+    if use_dummy:
+        collapsed.loc[tuple(range(len(collapsed.index.names)))] = np.nan
+    pivcols = set(collapsed.index.names) - {"cell_ids"}
+    collapsed = collapsed.pivot_table(index="cell_ids", columns=pivcols)
+    collapsed.columns = ["_".join(v) for v in collapsed.columns]
+    if use_dummy:
+        collapsed = collapsed.dropna(how="all")
+    return collapsed
+
+
+def _cell_ids_hash(cell_ids: pd.Series) -> str:
+    sorted_ids = np.sort(cell_ids.to_numpy())
+    return hashlib.blake2b(sorted_ids.tobytes(), digest_size=8).hexdigest()
 
 
 def bin_values(
     values: pd.Series,
-    task: Literal["count", "density"],
+    task: Literal["count_regimes", "density_regimes"],
     none_val: float = 0,
 ) -> pd.Series:
     """Bin values into predefined intervals for different tasks.
@@ -89,7 +101,7 @@ def bin_values(
 
     Args:
         values (pd.Series): Pandas Series of numerical values to bin.
-        task (Literal["count", "density"]): Task type - 'count' or 'density'.
+        task (Literal["count_regimes", "density_regimes"]): Task type - 'count_regimes' or 'density_regimes'.
         none_val (float, optional): Value representing 'none' or 'empty' (e.g., 0 for count). Defaults to 0.
 
     Returns:
@@ -100,15 +112,8 @@ def bin_values(
 
     """
     labels_dict = {
-        "count": ["None", "Very Few", "Few", "Several", "Many", "Very Many"],
-        "density": [
-            "Empty",
-            "Very Sparse",
-            "Sparse",
-            "Moderate",
-            "Dense",
-            "Very Dense",
-        ],
+        "count_regimes": ["None", "Very Few", "Few", "Several", "Many", "Very Many"],
+        "density_regimes": ["Empty", "Very Sparse", "Sparse", "Moderate", "Dense", "Very Dense"],
     }
     labels = labels_dict[task]
 
@@ -138,62 +143,67 @@ def bin_values(
 
 
 @dataclass(frozen=True, eq=False)
-class DatasetLabels:
-    binned: pd.Series
+class SplittedArrays:
+    """Small wrapper for train and test arrays."""
+
     train: torch.Tensor | np.ndarray | cp.ndarray
     test: torch.Tensor | np.ndarray | cp.ndarray
-    raw_values: pd.Series
+
+
+@dataclass(frozen=True, eq=False)
+class TrainingSet:
+    """Container for the training dataset."""
+
+    targets: gpd.GeoDataFrame
+    features: pd.DataFrame
+    X: SplittedArrays
+    y: SplittedArrays
+    z: pd.Series
+    split: pd.Series
 
     @cached_property
-    def intervals(self) -> list[tuple[float, float] | tuple[int, int]]:
+    def target_intervals(self) -> list[tuple[float, float] | tuple[int, int] | tuple[None, None]]:
+        """Calculate the intervals for each target category.
+
+        Returns:
+            list[tuple[float, float] | tuple[int, int] | tuple[None, None]]:
+                List of (min, max) tuples for each category.
+
+        """
+        binned = self.targets["y"]
+        raw = self.targets["z"]
+        assert binned.dtype.name == "category", "Target labels are not categorical."
+
         # For each category get the min and max values from raw_values
-        intervals = []
-        for category in self.binned.cat.categories:
-            category_mask = self.binned == category
+        intervals: list[tuple[float, float] | tuple[int, int] | tuple[None, None]] = []
+        for category in binned.cat.categories:
+            category_mask = binned == category
             if category_mask.sum() == 0:
                 intervals.append((None, None))
             else:
-                category_raw_values = self.raw_values[category_mask]
+                category_raw_values = raw[category_mask]
                 intervals.append((category_raw_values.min(), category_raw_values.max()))
         return intervals
 
     @cached_property
-    def labels(self) -> list[str]:
-        return list(self.binned.cat.categories)
-
-
-@dataclass(frozen=True, eq=False)
-class DatasetInputs:
-    data: pd.DataFrame
-    train: torch.Tensor | np.ndarray | cp.ndarray
-    test: torch.Tensor | np.ndarray | cp.ndarray
-
-
-@dataclass(frozen=True)
-class CategoricalTrainingDataset:
-    dataset: gpd.GeoDataFrame
-    X: DatasetInputs
-    y: DatasetLabels
-    z: pd.Series
-    split: pd.Series
+    def target_labels(self) -> list[str]:
+        """Labels of the target categories."""
+        binned = self.targets["y"]
+        assert binned.dtype.name == "category", "Target labels are not categorical."
+        return list(binned.cat.categories)
 
     def __len__(self):
         return len(self.z)
 
 
-class DatasetStats(TypedDict):
-    target: str
-    num_target_samples: int
-    members: dict[str, dict[str, object]]
-    total_features: int
-
-
 @cyclopts.Parameter("*")
 @dataclass(frozen=True, kw_only=True)
 class DatasetEnsemble:
+    """An ensemble of datasets for training and inference."""
+
     grid: Grid
     level: int
-    target: Literal["darts_rts", "darts_mllabels"]
+    target: TargetDataset
     members: list[L2SourceDataset] = field(
         default_factory=lambda: [
             "AlphaEarth",
@@ -203,366 +213,420 @@ class DatasetEnsemble:
             "ERA5-shoulder",
         ]
     )
-    dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
-    variable_filters: dict[str, list[str]] = field(default_factory=dict)
-    filter_target: str | Literal[False] = False
+    temporal_mode: TemporalMode = "synopsis"
+    dimension_filters: dict[L2SourceDataset, dict[str, list]] = field(default_factory=dict)
+    variable_filters: dict[L2SourceDataset, list[str]] = field(default_factory=dict)
     add_lonlat: bool = True
+
+    def __post_init__(self):
+        # Validate filters
+        for member in self.members:
+            if member in self.variable_filters:
+                # This enforces the assumption that the read members always are xarray Datasets and not DataArrays
+                assert isinstance(self.variable_filters[member], list) and len(self.variable_filters[member]) >= 1, (
+                    f"Invalid variable filter for {member=}: {self.variable_filters[member]}"
+                    " Variable filter values must be a list with one or more entries."
+                )
+            if member in self.dimension_filters:
+                for dim, values in self.dimension_filters[member].items():
+                    # This enforces the assumption that we do the temporal filtering via the temporal_mode
+                    assert dim not in ["year", "month", "time"], (
+                        f"Invalid dimension filter for {member=}: {dim}"
+                        " Filtering on 'year', 'month' or 'time' is not supported."
+                    )
+                    # This enforces the assumption that there are no empty dimensions in the Dataset
+                    assert isinstance(values, list) and len(values) >= 1, (
+                        f"Invalid dimension filter for {dim=}: {values}"
+                        " Dimension filter values must be a list with one or more entries."
+                    )
 
     def __hash__(self):
         return int(self.id(), 16)
 
+    @cache
     def id(self):
+        """Return an unique, stable identifier based on the settings of this class."""
         return hashlib.blake2b(
             json.dumps(asdict(self), sort_keys=True).encode("utf-8"),
             digest_size=16,
         ).hexdigest()
 
-    @property
-    def covcol(self) -> str:
-        return covcol[self.target]
+    @cached_property
+    def cell_ids(self) -> pd.Series:
+        return self.read_grid()["cell_id"]
 
-    def taskcol(self, task: Task) -> str:
-        return taskcol[task][self.target]
+    @cached_property
+    def geometries(self) -> pd.Series:
+        return self.read_grid()["geometry"]
 
-    def _read_member(self, member: L2SourceDataset, targets: gpd.GeoDataFrame, lazy: bool = False) -> xr.Dataset:
-        if member == "AlphaEarth":
-            store = entropice.utils.paths.get_embeddings_store(grid=self.grid, level=self.level)
-        elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
-            era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-            store = entropice.utils.paths.get_era5_stores(era5_agg, grid=self.grid, level=self.level)
-        elif member == "ArcticDEM":
-            store = entropice.utils.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
-        else:
-            raise NotImplementedError(f"Member {member} not implemented.")
+    # @stopwatch("Reading grid")
+    def read_grid(self) -> gpd.GeoDataFrame:
+        grid_gdf = entropice.spatial.grids.open(grid=self.grid, level=self.level)
 
+        # Add the lat / lon of the cell centers
+        if self.add_lonlat:
+            grid_gdf["lon"] = grid_gdf.geometry.centroid.x
+            grid_gdf["lat"] = grid_gdf.geometry.centroid.y
+
+        # Convert hex cell_id to int
+        if self.grid == "hex":
+            grid_gdf["cell_id"] = grid_gdf["cell_id"].apply(lambda x: int(x, 16)).astype(np.uint64)
+
+        grid_gdf = grid_gdf.set_index("cell_id")
+        return grid_gdf
+
+    # @stopwatch.f("Getting target labels", print_kwargs=["stage"])
+    def get_targets(self, task: Task) -> gpd.GeoDataFrame:
+        """Create a training target labels for a specific task.
+
+        The function reads the target dataset, filters it based on coverage,
+        and prepares the target labels according to the specified task.
+
+        This is quite a fast function, with the bottleneck usually being the reading of the zarr store
+        (milliseconds to few seconds).
+
+        This is intended to be used by another training Dataset creation function
+        and for easy visualization of the targets.
+
+
+        Args:
+            task (Task): The task.
+
+        Returns:
+            gpd.GeoDataFrame: GeoDataFrame with target labels, geometry and raw-target values,
+                all indexed by the cell_ids.
+                Columns: ["geometry", "y", "z"], where "y" is the target label and "z" the raw value.
+                For categorical tasks, "y" is categorical and "z" is numerical.
+                For regression tasks, both "y" and "z" are numerical and identical.
+
+        """
+        match (self.target, self.temporal_mode):
+            case ("darts_v1" | "darts_v2", "feature" | "synopsis"):
+                version: Literal["v1-l3", "v2-l3"] = self.target.split("_")[1] + "-l3"  # ty:ignore[invalid-assignment]
+                target_store = entropice.utils.paths.get_darts_file(grid=self.grid, level=self.level, version=version)
+                targets = xr.open_zarr(target_store, consolidated=False)
+            case ("darts_v1" | "darts_v2", int()):
+                version: Literal["v1", "v2"] = self.target.split("_")[1]  # ty:ignore[invalid-assignment]
+                target_store = entropice.utils.paths.get_darts_file(grid=self.grid, level=self.level, version=version)
+                targets = xr.open_zarr(target_store, consolidated=False).sel(year=self.temporal_mode)
+            case ("darts_mllabels", str()):  # Years are not supported
+                target_store = entropice.utils.paths.get_darts_file(
+                    grid=self.grid, level=self.level, version="mllabels"
+                )
+                targets = xr.open_zarr(target_store, consolidated=False)
+            case _:
+                raise NotImplementedError(f"Target {self.target} on {self.temporal_mode} mode not supported.")
+        targets = cast(xr.Dataset, targets)
+        covered_cell_ids = targets["coverage"].where(targets["coverage"] > 0).dropna("cell_ids")["cell_ids"].to_series()
+        targets = targets.sel(cell_ids=covered_cell_ids.to_numpy())
+        match task:
+            case "binary":
+                z = targets["count"].to_series()
+                y = (z > 0).astype("category").map({False: "No RTS", True: "RTS"})
+            case "count_regimes":
+                z = targets["count"].to_series()
+                y = bin_values(z, task="count_regimes", none_val=0)
+            case "density_regimes":
+                z = targets["density"].to_series()
+                y = bin_values(z, task="density_regimes", none_val=0)
+            case "count":
+                z = targets["count"].to_series()
+                y = z
+            case "density":
+                z = targets["density"].to_series()
+                y = z
+            case _:
+                raise NotImplementedError(f"Task {task} not supported.")
+        cell_ids = targets["cell_ids"].to_series()
+        geometries = self.geometries.loc[cell_ids]
+        return gpd.GeoDataFrame(
+            {
+                "cell_id": cell_ids,
+                "geometry": geometries,
+                "y": y,
+                "z": z,
+            }
+        ).set_index("cell_id")
+
+    # @stopwatch.f("Reading member", print_kwargs=["member", "stage", "lazy"])
+    def read_member(self, member: L2SourceDataset, cell_ids: pd.Series | None = None, lazy: bool = False) -> xr.Dataset:  # noqa: C901
+        """Read a single member (source) of the Ensemble and applies filters based on the ensemble configuration.
+
+        When `lazy` is False, the data is actually read into memory, which can take some time (seconds).
+
+        Args:
+            member (L2SourceDataset): The member
+            cell_ids (pd.Series | None, optional): The cell IDs to read. If None, all cell IDs are read.
+                Defaults to None.
+            lazy (bool, optional): Whether to not load the data and instead return a lazy dataset. Defaults to False.
+
+        Returns:
+            xr.Dataset: Xarray Dataset with the member data for the given cell IDs.
+
+        """
+        match member:
+            case "AlphaEarth":
+                store = entropice.utils.paths.get_embeddings_store(grid=self.grid, level=self.level)
+            case "ERA5-yearly" | "ERA5-seasonal" | "ERA5-shoulder":
+                era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
+                store = entropice.utils.paths.get_era5_stores(era5_agg, grid=self.grid, level=self.level)
+            case "ArcticDEM":
+                store = entropice.utils.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
+            case _:
+                raise NotImplementedError(f"Member {member} not implemented.")
         ds = xr.open_zarr(store, consolidated=False)
 
-        # Apply variable filters
+        # Apply variable and dimension filters
         if member in self.variable_filters:
-            assert isinstance(self.variable_filters[member], list) and len(self.variable_filters[member]) >= 1, (
-                f"Invalid variable filter for {member=}: {self.variable_filters[member]}"
-                " Variable filter values must be a list with one or more entries."
-            )
             ds = ds[self.variable_filters[member]]
-
-        # Apply dimension filters
         if member in self.dimension_filters:
-            for dim, values in self.dimension_filters[member].items():
-                assert isinstance(values, list) and len(values) >= 1, (
-                    f"Invalid dimension filter for {dim=}: {values}"
-                    " Dimension filter values must be a list with one or more entries."
-                )
-                ds = ds.sel({dim: values})
-
+            ds = ds.sel(self.dimension_filters[member])
         # Delete all coordinates which are not in the dimension
-        for coord in ds.coords:
-            if coord not in ds.dims:
-                ds = ds.drop_vars(coord)
+        ds = ds.drop_vars([coord for coord in ds.coords if coord not in ds.dims])
 
         # Only load target cell ids
-        intersecting_cell_ids = set(ds["cell_ids"].values).intersection(set(targets["cell_id"].values))
+        if cell_ids is None:
+            cell_ids = self.cell_ids
+        intersecting_cell_ids = set(ds["cell_ids"].values).intersection(set(cell_ids.to_numpy()))
         ds = ds.sel(cell_ids=list(intersecting_cell_ids))
+
+        # Unstack era5 data if needed
+        if member.startswith("ERA5"):
+            era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
+            ds = _unstack_era5_time(ds, era5_agg)
+
+        # Apply the temporal mode
+        match (member.split("-"), self.temporal_mode):
+            case (["ERA5", _] | ["AlphaEarth"], "synopsis"):
+                ds_mean = ds.mean(dim="year")
+                ds_trend = ds.polyfit(dim="year", deg=1).sel(degree=1, drop=True)
+                # Rename all cols from "{var}_polyfit_coefficients" to "{var}_trend"
+                ds_trend = ds_trend.rename(
+                    {var: str(var).replace("_polyfit_coefficients", "_trend") for var in ds_trend.data_vars}
+                )
+                ds = xr.merge([ds_mean, ds_trend])
+            case (["ArcticDEM"], "synopsis"):
+                pass  # No temporal dimension
+            case (_, int() as year):
+                ds = ds.sel(year=year, drop=True)
+            case (_, "feature"):
+                pass
+            case _:
+                raise NotImplementedError(f"Temporal mode {self.temporal_mode} not implemented for member {member}.")
 
         # Actually read data into memory
         if not lazy:
             ds.load()
         return ds
 
-    def _read_target(self) -> gpd.GeoDataFrame:
-        if self.target == "darts_rts":
-            target_store = entropice.utils.paths.get_darts_rts_file(grid=self.grid, level=self.level)
-        elif self.target == "darts_mllabels":
-            target_store = entropice.utils.paths.get_darts_rts_file(grid=self.grid, level=self.level, labels=True)
-        else:
-            raise NotImplementedError(f"Target {self.target} not implemented.")
-        targets = gpd.read_parquet(target_store)
+    def make_features(
+        self,
+        cell_ids: pd.Series | None = None,
+        cache_mode: Literal["none", "read", "overwrite"] = "none",
+    ) -> pd.DataFrame:
+        """Create a feature DataFrame for the given temporal task and cell IDs.
 
-        # Filter to coverage
-        if self.filter_target:
-            targets = targets[targets[self.filter_target]]
-        # Convert hex cell_id to int
-        if self.grid == "hex":
-            targets["cell_id"] = targets["cell_id"].apply(lambda x: int(x, 16))
+        This function reads all members of the ensemble, prepares their features based on the temporal task,
+        and combines them into a single DataFrame (no geometry).
+        It is quite computation intensive (seconds to minutes), depending on the configuration and number of cell IDs.
+        To speed up repeated calls, a caching mechanism is implemented.
 
-        # Add the lat / lon of the cell centers
-        if self.add_lonlat:
-            targets["lon"] = targets.geometry.centroid.x
-            targets["lat"] = targets.geometry.centroid.y
+        The indented use for this function is solely the creation of training and inference datasets.
+        For visualization purposes it is recommended to use the `read_member` with `lazy=True` functions directly.
 
-        return targets
+        Args:
+            cell_ids (pd.Series | None, optional): The cell IDs to read. If None, all cell IDs are read.
+                Defaults to None.
+            cache_mode (Literal["none", "read", "overwrite"], optional): Caching mode.
+                "none": No caching.
+                "read": Read from cache if exists, otherwise create and save to cache.
+                "overwrite": Always create and save to cache, overwriting existing cache.
+                Defaults to "none".
 
+        Returns:
+            pd.DataFrame: DataFrame with features for the given cell IDs.
+
+        """
+        if cell_ids is None:
+            cell_ids = self.cell_ids
+
+        # Caching mechanism
+        if cache_mode != "none":
+            cells_hash = _cell_ids_hash(cell_ids)
+            cache_file = entropice.utils.paths.get_features_cache(ensemble_id=self.id(), cells_hash=cells_hash)
+            if cache_mode == "read" and cache_file.exists():
+                with stopwatch("Loading features from cache"):
+                    return pd.read_parquet(cache_file)
+
+        # Create features
+        dataset = self.read_grid().loc[cell_ids].drop(columns=["geometry"])
+        member_dfs = []
+        for member in self.members:
+            match member.split("-"):
+                case ["ERA5", era5_agg]:
+                    member_dfs.append(self._prep_era5(cell_ids, era5_agg))
+                case ["AlphaEarth"]:
+                    member_dfs.append(self._prep_embeddings(cell_ids))
+                case ["ArcticDEM"]:
+                    member_dfs.append(self._prep_arcticdem(cell_ids))
+                case _:
+                    raise NotImplementedError(f"Member {member} not implemented.")
+        with stopwatch("Joining datasets"):
+            dataset = dataset.join(member_dfs)
+        print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
+
+        if cache_mode in ["read", "overwrite"]:
+            with stopwatch("Saving features to cache"):
+                dataset.to_parquet(cache_file)
+        return dataset
+
+    # @stopwatch.f("Preparing ERA5", print_kwargs=["stage", "temporal"])
     def _prep_era5(
         self,
-        targets: gpd.GeoDataFrame,
-        temporal: Literal["yearly", "seasonal", "shoulder"],
+        cell_ids: pd.Series,
+        era5_agg: Literal["yearly", "seasonal", "shoulder"],
     ) -> pd.DataFrame:
-        era5 = self._read_member("ERA5-" + temporal, targets)
-
-        if len(era5["cell_ids"]) == 0:
-            # No data for these cells - create empty DataFrame with expected columns
-            # Use the Dataset metadata to determine column structure
-            variables = list(era5.data_vars)
-            times = era5.coords["time"].to_numpy()
-            time_df = pd.DataFrame({"time": times})
-            time_df.index = pd.DatetimeIndex(times)
-            tempus = _get_era5_tempus(time_df, temporal)
-            unique_tempus = tempus.unique()
-
-            if "aggregations" in era5.dims:
-                aggs_list = era5.coords["aggregations"].to_numpy()
-                expected_cols = [
-                    f"era5_{var}_{t}_{agg}" for var, t, agg in product(variables, unique_tempus, aggs_list)
-                ]
-            else:
-                expected_cols = [f"era5_{var}_{t}" for var, t in product(variables, unique_tempus)]
-
-            return pd.DataFrame(
-                index=targets["cell_id"].values,
-                columns=expected_cols,
-                dtype=float,
-            )
-        era5_df = era5.to_dataframe()
-        era5_df["t"] = _get_era5_tempus(era5_df, temporal)
-        if "aggregations" not in era5.dims:
-            era5_df = era5_df.pivot_table(index="cell_ids", columns="t")
-            era5_df.columns = [f"era5_{var}_{t}" for var, t in era5_df.columns]
-        else:
-            era5_df = era5_df.pivot_table(index="cell_ids", columns=["t", "aggregations"])
-            era5_df.columns = [f"era5_{var}_{t}_{agg}" for var, t, agg in era5_df.columns]
+        era5 = self.read_member("ERA5-" + era5_agg, cell_ids=cell_ids, lazy=False)
+        era5_df = _collapse_to_dataframe(era5)
+        era5_df.columns = [f"era5_{col}" for col in era5_df.columns]
         # Ensure all target cell_ids are present, fill missing with NaN
-        era5_df = era5_df.reindex(targets["cell_id"].values, fill_value=np.nan)
+        era5_df = era5_df.reindex(cell_ids.to_numpy(), fill_value=np.nan)
         return era5_df
 
-    def _prep_embeddings(self, targets: gpd.GeoDataFrame) -> pd.DataFrame:
-        embeddings = self._read_member("AlphaEarth", targets)["embeddings"]
-
-        if len(embeddings["cell_ids"]) == 0:
-            # No data for these cells - create empty DataFrame with expected columns
-            # Use the Dataset metadata to determine column structure
-            years = embeddings.coords["year"].to_numpy()
-            aggs = embeddings.coords["agg"].to_numpy()
-            bands = embeddings.coords["band"].to_numpy()
-            expected_cols = [f"embeddings_{agg}_{band}_{year}" for year, agg, band in product(years, aggs, bands)]
-            return pd.DataFrame(
-                index=targets["cell_id"].values,
-                columns=expected_cols,
-                dtype=float,
-            )
-        embeddings_df = embeddings.to_dataframe(name="value")
-        embeddings_df = embeddings_df.pivot_table(index="cell_ids", columns=["year", "agg", "band"], values="value")
-        embeddings_df.columns = [f"embeddings_{agg}_{band}_{year}" for year, agg, band in embeddings_df.columns]
+    # @stopwatch.f("Preparing ALphaEarth Embeddings", print_kwargs=["stage"])
+    def _prep_embeddings(self, cell_ids: pd.Series) -> pd.DataFrame:
+        embeddings = self.read_member("AlphaEarth", cell_ids=cell_ids, lazy=False)["embeddings"]
+        embeddings_df = _collapse_to_dataframe(embeddings)
+        embeddings_df.columns = [f"embeddings_{col}" for col in embeddings_df.columns]
         # Ensure all target cell_ids are present, fill missing with NaN
-        embeddings_df = embeddings_df.reindex(targets["cell_id"].values, fill_value=np.nan)
+        embeddings_df = embeddings_df.reindex(cell_ids.to_numpy(), fill_value=np.nan)
         return embeddings_df
 
-    def _prep_arcticdem(self, targets: gpd.GeoDataFrame) -> pd.DataFrame:
-        arcticdem = self._read_member("ArcticDEM", targets)
-
+    # @stopwatch.f("Preparing ArcticDEM", print_kwargs=["stage"])
+    def _prep_arcticdem(self, cell_ids: pd.Series) -> pd.DataFrame:
+        arcticdem = self.read_member("ArcticDEM", cell_ids=cell_ids, lazy=True)
         if len(arcticdem["cell_ids"]) == 0:
             # No data for these cells - create empty DataFrame with expected columns
             # Use the Dataset metadata to determine column structure
             variables = list(arcticdem.data_vars)
             aggs = arcticdem.coords["aggregations"].to_numpy()
             expected_cols = [f"arcticdem_{var}_{agg}" for var, agg in product(variables, aggs)]
-            return pd.DataFrame(
-                index=targets["cell_id"].values,
-                columns=expected_cols,
-                dtype=float,
-            )
+            return pd.DataFrame(index=cell_ids.to_numpy(), columns=expected_cols, dtype=float)
         arcticdem_df = arcticdem.to_dataframe().pivot_table(index="cell_ids", columns="aggregations")
         arcticdem_df.columns = [f"arcticdem_{var}_{agg}" for var, agg in arcticdem_df.columns]
         # Ensure all target cell_ids are present, fill missing with NaN
-        arcticdem_df = arcticdem_df.reindex(targets["cell_id"].values, fill_value=np.nan)
+        arcticdem_df = arcticdem_df.reindex(cell_ids.to_numpy(), fill_value=np.nan)
         return arcticdem_df
 
-    def get_stats(self) -> DatasetStats:
-        """Get dataset statistics.
+    def create_inference_df(
+        self,
+        batch_size: int | None = None,
+        cache_mode: Literal["none", "overwrite", "read"] = "read",
+    ) -> Generator[pd.DataFrame]:
+        """Create an inference feature set generator.
 
-        Returns:
-            DatasetStats: Dictionary containing target stats, member stats, and total features count.
+        This function creates features for all cell IDs in batches.
+        If `batch_size` is None or greater than the number of cell IDs, all data is returned in a single batch.
+
+        Args:
+            batch_size (int | None, optional): The batch size. If None, all data is returned in a single batch.
+                Defaults to None.
+            cache_mode (Literal["none", "read", "overwrite"], optional): Caching mode for feature creation.
+                "none": No caching.
+                "read": Read from cache if exists, otherwise create and save to cache.
+                "overwrite": Always create and save to cache, overwriting existing cache.
+                Defaults to "none".
+
+        Yields:
+            Generator[pd.DataFrame]: Generator yielding DataFrames with features for inference.
 
         """
-        targets = self._read_target()
-        stats: DatasetStats = {
-            "target": self.target,
-            "num_target_samples": len(targets),
-            "members": {},
-            "total_features": 2 if self.add_lonlat else 0,  # Lat and Lon
-        }
-
-        for member in self.members:
-            ds = self._read_member(member, targets, lazy=True)
-            n_cols_member = len(ds.data_vars)
-            for dim in ds.sizes:
-                if dim != "cell_ids":
-                    n_cols_member *= ds.sizes[dim]
-
-            stats["members"][member] = {
-                "variables": list(ds.data_vars),
-                "num_variables": len(ds.data_vars),
-                "dimensions": dict(ds.sizes),
-                "coordinates": list(ds.coords),
-                "num_features": n_cols_member,
-            }
-            stats["total_features"] += n_cols_member
-
-        return stats
-
-    def print_stats(self):
-        stats = self.get_stats()
-        print(f"=== Target: {stats['target']}")
-        print(f"\tNumber of target samples: {stats['num_target_samples']}")
-
-        for member, member_stats in stats["members"].items():
-            print(f"=== Member: {member}")
-            print(f"\tVariables ({member_stats['num_variables']}): {member_stats['variables']}")
-            print(f"\tDimensions: {member_stats['dimensions']}")
-            print(f"\tCoordinates: {member_stats['coordinates']}")
-            print(f"\tNumber of features from member: {member_stats['num_features']}")
-
-        print(f"=== Total number of features in dataset: {stats['total_features']}")
-
-    def create(
-        self,
-        filter_target_col: str | None = None,
-        cache_mode: Literal["n", "o", "r"] = "r",
-    ) -> gpd.GeoDataFrame:
-        # n: no cache, o: overwrite cache, r: read cache if exists
-        cache_file = entropice.utils.paths.get_dataset_cache(self.id(), subset=filter_target_col)
-        if cache_mode == "r" and cache_file.exists():
-            with stopwatch("Loading dataset from cache"):
-                dataset = gpd.read_parquet(cache_file)
-            print(
-                f"Loaded cached dataset from {cache_file} with {len(dataset)} samples"
-                f" and {len(dataset.columns)} features."
-            )
-            return dataset
-        with stopwatch("Reading target"):
-            targets = self._read_target()
-            if filter_target_col is not None:
-                targets = targets.loc[targets[filter_target_col]]
-        print(f"Read and filtered target dataset. ({len(targets)} samples)")
-        with stopwatch("Preparing member datasets"):
-            member_dfs = []
-            for member in self.members:
-                if member.startswith("ERA5"):
-                    era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-                    member_dfs.append(self._prep_era5(targets, era5_agg))
-                elif member == "AlphaEarth":
-                    member_dfs.append(self._prep_embeddings(targets))
-                elif member == "ArcticDEM":
-                    member_dfs.append(self._prep_arcticdem(targets))
-                else:
-                    raise NotImplementedError(f"Member {member} not implemented.")
-        print("Prepared all member datasets. Joining...")
-        with stopwatch("Joining datasets"):
-            dataset = targets.set_index("cell_id").join(member_dfs)
-        print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
-        print("Joining complete.")
-
-        if cache_mode in ["o", "r"]:
-            with stopwatch("Saving dataset to cache"):
-                dataset.to_parquet(cache_file)
-            print(f"Saved dataset to cache at {cache_file}.")
-        return dataset
-
-    def create_batches(
-        self,
-        batch_size: int,
-        filter_target_col: str | None = None,
-        cache_mode: Literal["n", "o", "r"] = "r",
-    ) -> Generator[pd.DataFrame]:
-        targets = self._read_target()
-        if len(targets) == 0:
-            raise ValueError("No target samples found.")
-        elif len(targets) < batch_size:
-            yield self.create(filter_target_col=filter_target_col, cache_mode=cache_mode)
+        all_cell_ids = self.cell_ids
+        if batch_size is None or batch_size >= len(all_cell_ids):
+            yield self.make_features(cell_ids=all_cell_ids, cache_mode=cache_mode)
             return
 
-        if filter_target_col is not None:
-            targets = targets.loc[targets[filter_target_col]]
+        for i in range(0, len(all_cell_ids), batch_size):
+            batch_cell_ids = all_cell_ids.iloc[i : i + batch_size]
+            yield self.make_features(cell_ids=batch_cell_ids, cache_mode=cache_mode)
 
-        for i in range(0, len(targets), batch_size):
-            # n: no cache, o: overwrite cache, r: read cache if exists
-            cache_file = entropice.utils.paths.get_dataset_cache(
-                self.id(), subset=filter_target_col, batch=(i, i + batch_size)
-            )
-            if cache_mode == "r" and cache_file.exists():
-                dataset = gpd.read_parquet(cache_file)
-                print(
-                    f"Loaded cached dataset from {cache_file} with {len(dataset)} samples"
-                    f" and {len(dataset.columns)} features."
-                )
-                yield dataset
-            else:
-                targets_batch = targets.iloc[i : i + batch_size]
-
-                member_dfs = []
-                for member in self.members:
-                    if member.startswith("ERA5"):
-                        era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-                        member_dfs.append(self._prep_era5(targets_batch, era5_agg))
-                    elif member == "AlphaEarth":
-                        member_dfs.append(self._prep_embeddings(targets_batch))
-                    elif member == "ArcticDEM":
-                        member_dfs.append(self._prep_arcticdem(targets_batch))
-                    else:
-                        raise NotImplementedError(f"Member {member} not implemented.")
-
-                dataset = targets_batch.set_index("cell_id").join(member_dfs)
-                print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
-                if cache_mode in ["o", "r"]:
-                    dataset.to_parquet(cache_file)
-                    print(f"Saved dataset to cache at {cache_file}.")
-                yield dataset
-
-    def _cat_and_split(
+    def create_training_df(
         self,
-        dataset: gpd.GeoDataFrame,
         task: Task,
-        device: Literal["cpu", "cuda", "torch"],
-    ) -> CategoricalTrainingDataset:
-        taskcol = self.taskcol(task)
+        cache_mode: Literal["none", "overwrite", "read"] = "read",
+    ) -> pd.DataFrame:
+        """Create a simple DataFrame for training with e.g. autogluon.
 
-        valid_labels = dataset[taskcol].notna()
+        This function creates a DataFrame with features and target labels (called "y") for training.
+        The resulting dataframe contains no geometry information and drops all samples with NaN values.
+        Does not split into train and test sets, also does not convert to arrays.
+        For more advanced use cases, use `create_training_set`.
 
-        cols_to_drop = {"geometry", taskcol, self.covcol}
-        cols_to_drop |= {
-            col
-            for col in dataset.columns
-            if col.startswith("dartsml_" if self.target == "darts_mllabels" else "darts_")
-        }
+        Args:
+            task (Task): The task.
+            cache_mode (Literal["none", "read", "overwrite"], optional): Caching mode for feature creation.
+                "none": No caching.
+                "read": Read from cache if exists, otherwise create and save to cache.
+                "overwrite": Always create and save to cache, overwriting existing cache.
+                Defaults to "none".
 
-        model_inputs = dataset.drop(columns=cols_to_drop)
-        # Assert that no column in all-nan
-        assert not model_inputs.isna().all("index").any(), "Some input columns are all NaN"
-        # Get valid inputs (rows)
-        valid_inputs = model_inputs.notna().all("columns")
+        Returns:
+            pd.DataFrame: The training DataFrame.
 
-        dataset = dataset.loc[valid_labels & valid_inputs]
-        model_inputs = model_inputs.loc[valid_labels & valid_inputs]
-        model_labels = dataset[taskcol]
+        """
+        targets = self.get_targets(task)
+        assert len(targets) > 0, "No target samples found."
+        features = self.make_features(cell_ids=targets.index.to_series(), cache_mode=cache_mode)
+        dataset = targets[["y"]].join(features).dropna()
+        assert len(dataset) > 0, "No valid samples found after joining features and targets."
+        return dataset
 
-        if task == "binary":
-            binned = model_labels.map({False: "No RTS", True: "RTS"}).astype("category")
-        elif task == "count":
-            binned = bin_values(model_labels.astype(int), task=task)
-        elif task == "density":
-            binned = bin_values(model_labels, task=task)
-        else:
-            raise ValueError("Invalid task.")
+    def create_training_set(
+        self,
+        task: Task,
+        device: Literal["cpu", "cuda", "torch"] = "cpu",
+        cache_mode: Literal["none", "overwrite", "read"] = "read",
+    ) -> TrainingSet:
+        """Create a full training set for model training.
+
+        This function creates a full training set with features and target labels,
+        splits it into train and test sets, converts to arrays and moves to the specified device.
+
+        Args:
+            task (Task): The task.
+            device (Literal["cpu", "cuda", "torch"], optional): The device to move the data to. Defaults to "cpu".
+            cache_mode (Literal["none", "read", "overwrite"], optional): Caching mode for feature creation.
+                "none": No caching.
+                "read": Read from cache if exists, otherwise create and save to cache.
+                "overwrite": Always create and save to cache, overwriting existing cache.
+                Defaults to "none".
+
+        Returns:
+            TrainingSet: The training set.
+                Contains a lot of useful information for training and evaluation.
+
+        """
+        targets = self.get_targets(task)
+        assert len(targets) > 0, "No target samples found."
+        features = self.make_features(cell_ids=targets.index.to_series(), cache_mode=cache_mode).dropna()
+        assert len(features) > 0, "No valid features found after dropping NaNs."
+        assert not features.isna().all("index").any(), "Some feature columns are all NaN"
 
         # Create train / test split
-        train_idx, test_idx = train_test_split(dataset.index.to_numpy(), test_size=0.2, random_state=42, shuffle=True)
-        split = pd.Series(index=dataset.index, dtype=object)
+        train_idx, test_idx = train_test_split(features.index.to_numpy(), test_size=0.2, random_state=42, shuffle=True)
+        split = pd.Series(index=features.index, dtype=object)
         split.loc[train_idx] = "train"
         split.loc[test_idx] = "test"
         split = split.astype("category")
 
-        X_train = model_inputs.loc[train_idx].to_numpy(dtype="float64")
-        X_test = model_inputs.loc[test_idx].to_numpy(dtype="float64")
-        y_train = binned.loc[train_idx].cat.codes.to_numpy(dtype="int64")
-        y_test = binned.loc[test_idx].cat.codes.to_numpy(dtype="int64")
+        X_train = features.loc[train_idx].to_numpy(dtype="float64")
+        X_test = features.loc[test_idx].to_numpy(dtype="float64")
+        if task in ["binary", "count_regimes", "density_regimes"]:
+            y_train = targets.loc[train_idx, "y"].cat.codes.to_numpy(dtype="int64")
+            y_test = targets.loc[test_idx, "y"].cat.codes.to_numpy(dtype="int64")
+        else:
+            y_train = targets.loc[train_idx, "y"].to_numpy(dtype="float64")
+            y_test = targets.loc[test_idx, "y"].to_numpy(dtype="float64")
 
         if device == "cuda":
             X_train = cp.asarray(X_train)
@@ -578,28 +642,13 @@ class DatasetEnsemble:
             y_test = torch.from_numpy(y_test).to(device=torch_device)
             print(f"Using torch device: {torch.cuda.get_device_name(X_train.device) if X_train.is_cuda else 'cpu'}")
         else:
-            assert device == "cpu", "Invalid device specified."
+            assert device == "cpu", f"Invalid {device=} specified."
 
-        return CategoricalTrainingDataset(
-            dataset=dataset.to_crs("EPSG:4326"),
-            X=DatasetInputs(data=model_inputs, train=X_train, test=X_test),
-            y=DatasetLabels(binned=binned, train=y_train, test=y_test, raw_values=model_labels),
-            z=model_labels,
+        return TrainingSet(
+            targets=targets.loc[features.index].to_crs("EPSG:4326"),
+            features=features,
+            X=SplittedArrays(train=X_train, test=X_test),
+            y=SplittedArrays(train=y_train, test=y_test),
+            z=targets.loc[features.index, "z"],
             split=split,
         )
-
-    def create_cat_training_dataset(
-        self, task: Task, device: Literal["cpu", "cuda", "torch"]
-    ) -> CategoricalTrainingDataset:
-        """Create a categorical dataset for training.
-
-        Args:
-            task (Task): Task type.
-            device (Literal["cpu", "cuda", "torch"]): Device to load tensors onto.
-
-        Returns:
-            CategoricalTrainingDataset: The prepared categorical training dataset.
-
-        """
-        dataset = self.create(filter_target_col=self.covcol)
-        return self._cat_and_split(dataset, task, device)

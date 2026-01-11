@@ -15,11 +15,14 @@ type GridLevel = Literal[
     "healpix9",
     "healpix10",
 ]
-type TargetDataset = Literal["darts_rts", "darts_mllabels"]
+type TargetDataset = Literal["darts_v2", "darts_v1", "darts_mllabels", "darts_rts"]
 type L0SourceDataset = Literal["ArcticDEM", "ERA5", "AlphaEarth"]
 type L2SourceDataset = Literal["ArcticDEM", "ERA5-shoulder", "ERA5-seasonal", "ERA5-yearly", "AlphaEarth"]
-type Task = Literal["binary", "count", "density"]
+type Task = Literal["binary", "count_regimes", "density_regimes", "count", "density"]
+# TODO: Consider implementing a "timeseries" temporal mode
+type TemporalMode = Literal["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023, 2024]
 type Model = Literal["espa", "xgboost", "rf", "knn"]
+type Stage = Literal["train", "inference", "visualization"]
 
 
 @dataclass(frozen=True)
@@ -70,8 +73,9 @@ class GridConfig:
 
 
 # Note: get_args() doesn't work with Python 3.12+ type statement, so we define explicit lists
-all_tasks: list[Task] = ["binary", "count", "density"]
-all_target_datasets: list[TargetDataset] = ["darts_rts", "darts_mllabels"]
+all_tasks: list[Task] = ["binary", "count_regimes", "density_regimes", "count", "density"]
+all_temporal_modes: list[TemporalMode] = ["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+all_target_datasets: list[TargetDataset] = ["darts_mllabels", "darts_rts"]
 all_l2_source_datasets: list[L2SourceDataset] = [
     "ArcticDEM",
     "ERA5-shoulder",

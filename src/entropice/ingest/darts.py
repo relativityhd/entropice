@@ -9,28 +9,140 @@ Date: October 2025
 import cyclopts
 import geopandas as gpd
 import pandas as pd
-from rich import pretty, print, traceback
-from rich.progress import track
+import xarray as xr
+import xdggs
+from rich import pretty, traceback
 from stopuhr import stopwatch
 
 from entropice.spatial import grids
 from entropice.utils.paths import (
-    darts_ml_training_labels_repo,
-    dartsl2_cov_file,
-    dartsl2_file,
-    get_darts_rts_file,
+    DARTS_MLLABELS_DIR,
+    DARTS_V1_DIR,
+    get_darts_file,
 )
 from entropice.utils.types import Grid
 
 traceback.install()
 pretty.install()
 
+darts_v1_l2_file = DARTS_V1_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
+darts_v1_l2_cov_file = DARTS_V1_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
+darts_ml_training_labels_repo = DARTS_MLLABELS_DIR / "ML_training_labels" / "retrogressive_thaw_slumps"
+
 cli = cyclopts.App(name="darts-rts")
 
 
+def _load_grid(grid: Grid, level: int) -> tuple[gpd.GeoDataFrame, xr.DataArray]:
+    grid_gdf = grids.open(grid, level)
+    if grid == "hex":
+        grid_gdf["cell_id"] = grid_gdf["cell_id"].apply(lambda x: int(x, 16))
+    cell_areas = xr.DataArray(
+        grid_gdf["cell_area"].to_numpy(), dims=["cell_id"], coords={"cell_id": grid_gdf["cell_id"].to_numpy()}
+    )
+    # We only want to use the geometry and the cell_id
+    grid_gdf = grid_gdf[["cell_id", "geometry"]]
+    return grid_gdf, cell_areas
+
+
+@stopwatch("Convert xdgss")
+def _convert_xdggs(darts: xr.Dataset, grid: Grid, level: int) -> xr.Dataset:
+    darts = darts.rename({"cell_id": "cell_ids"})
+    darts["cell_ids"] = darts["cell_ids"].astype("uint64")
+    gridinfo = {
+        "grid_name": "h3" if grid == "hex" else grid,
+        "level": level,
+    }
+    if grid == "healpix":
+        gridinfo["indexing_scheme"] = "nested"
+    darts.cell_ids.attrs = gridinfo
+    darts = xdggs.decode(darts)
+    return darts
+
+
+@stopwatch("Process RTS grid")
+def _process_rts_grid(
+    rts: gpd.GeoDataFrame,
+    cov: gpd.GeoDataFrame,
+    cell_areas: xr.DataArray,
+) -> xr.Dataset:
+    assert "cell_id" in rts.columns, "RTS data must contain cell_id column."
+    assert "cell_id" in cov.columns, "Coverage data must contain cell_id column."
+
+    cov["area_km2"] = cov.geometry.area / 1e6
+    covered_area: pd.Series = cov.pivot_table(
+        index="cell_id",
+        values="area_km2",
+        aggfunc="sum",
+        fill_value=0,
+    )["area_km2"]
+    covered_area: xr.DataArray = xr.DataArray.from_series(covered_area)
+    coverage = covered_area / cell_areas.sel(cell_id=covered_area.cell_id)
+    rts["area_km2"] = rts.geometry.area / 1e6
+    rts = rts.pivot_table(
+        index="cell_id",
+        values=["geometry", "area_km2"],
+        fill_value=0,
+        aggfunc={"geometry": "count", "area_km2": "sum"},  # type: ignore[arg-type]
+    )
+    rts: xr.Dataset = xr.Dataset.from_dataframe(rts)
+    darts = xr.merge(
+        [rts, covered_area.rename("covered_area_km2"), coverage.rename("coverage")], join="outer", fill_value=0
+    )
+    darts["density"] = (darts["area_km2"] / darts["covered_area_km2"]).fillna(0)
+    return darts
+
+
+@stopwatch("Process RTS yearly grid")
+def _process_rts_yearly_grid(
+    rts: gpd.GeoDataFrame,
+    cov: gpd.GeoDataFrame,
+    cell_areas: xr.DataArray,
+) -> xr.Dataset:
+    assert "cell_id" in rts.columns, "RTS data must contain cell_id column."
+    assert "cell_id" in cov.columns, "Coverage data must contain cell_id column."
+
+    cov["area_km2"] = cov.geometry.area / 1e6
+    covered_area: pd.Series = cov.pivot_table(  # type: ignore[var-annotated]  # noqa: PD010
+        index="cell_id",
+        columns="year",
+        values="area_km2",
+        aggfunc="sum",
+        fill_value=0,
+    ).unstack()
+    covered_area: xr.DataArray = xr.DataArray.from_series(covered_area)
+    coverage = covered_area / cell_areas.sel(cell_id=covered_area.cell_id)
+    rts: pd.DataFrame = (
+        rts.pivot_table(  # type: ignore[var-annotated]  # noqa: PD013
+            index="cell_id",
+            columns="year",
+            values=["geometry", "area_km2"],
+            fill_value=0,
+            aggfunc={"geometry": "count", "area_km2": "sum"},  # type: ignore[arg-type]
+        )
+        .stack(future_stack=True)
+        .rename(columns={"geometry": "count"})
+    )
+    rts: xr.Dataset = xr.Dataset.from_dataframe(rts)
+    darts = xr.merge(
+        [rts, covered_area.rename("covered_area_km2"), coverage.rename("coverage")], join="outer", fill_value=0
+    )
+    darts["density"] = (darts["area_km2"] / darts["covered_area_km2"]).fillna(0)
+    return darts
+
+
 @cli.command()
-def extract_darts_rts(grid: Grid, level: int):
-    """Extract RTS labels from DARTS dataset.
+def extract_darts_v1(grid: Grid, level: int):
+    """Extract RTS labels from DARTS-v1 Level-2 dataset.
+
+    Creates a Darts-v1 xarray Dataset on the specified grid and level.
+    The Dataset contains the following variables:
+    - count: Number of RTS in the cell
+    - area_km2: Total area of RTS in the cell (in km^2)
+    - covered_area_km2: Area of the cell covered by DARTS (in km^2)
+    - coverage: Fraction of the cell covered by DARTS
+    - density: Density of RTS area per covered area (area_km2 / covered_area_km2)
+    Since the DARTS-v1 Level-2 dataset contains yearly data, all variables are indexed by year as well.
+    Thus each variable has dimensions (cell_ids, year).
 
     Args:
         grid (Grid): The grid type to use.
@@ -38,66 +150,81 @@ def extract_darts_rts(grid: Grid, level: int):
 
     """
     with stopwatch("Load data"):
-        darts_l2 = gpd.read_parquet(dartsl2_file)
-        darts_cov_l2 = gpd.read_parquet(dartsl2_cov_file)
-        grid_gdf = grids.open(grid, level)
+        darts_l2 = gpd.read_parquet(darts_v1_l2_file)
+        darts_cov_l2 = gpd.read_parquet(darts_v1_l2_cov_file)
+        grid_gdf, cell_areas = _load_grid(grid, level)
 
-    with stopwatch("Extract RTS labels"):
+    with stopwatch("Assign RTS to grid"):
         grid_l2 = grid_gdf.overlay(darts_l2.to_crs(grid_gdf.crs), how="intersection")
         grid_cov_l2 = grid_gdf.overlay(darts_cov_l2.to_crs(grid_gdf.crs), how="intersection")
 
-    years = list(grid_cov_l2["year"].unique())
-    for year in track(years, total=len(years), description="Processing years..."):
-        with stopwatch("Processing RTS", log=False):
-            subset = grid_l2[grid_l2["year"] == year]
-            subset_cov = grid_cov_l2[grid_cov_l2["year"] == year]
+    darts = _process_rts_yearly_grid(grid_l2, grid_cov_l2, cell_areas)
 
-            counts = subset.groupby("cell_id").size()
-            grid_gdf[f"darts_{year}_rts_count"] = grid_gdf.cell_id.map(counts)
+    darts = _convert_xdggs(darts, grid, level)
+    output_path = get_darts_file(grid, level, version="v1")
+    with stopwatch(f"Writing Darts v1 to {output_path}"):
+        darts.to_zarr(output_path, consolidated=False, mode="w")
 
-            areas = subset.groupby("cell_id").apply(lambda x: x.geometry.area.sum(), include_groups=False)
-            grid_gdf[f"darts_{year}_rts_area"] = grid_gdf.cell_id.map(areas)
 
-            areas_cov = subset_cov.groupby("cell_id").apply(lambda x: x.geometry.area.sum(), include_groups=False)
-            grid_gdf[f"darts_{year}_covered_area"] = grid_gdf.cell_id.map(areas_cov)
-            grid_gdf[f"darts_{year}_coverage"] = grid_gdf[f"darts_{year}_covered_area"] / grid_gdf.geometry.area
+@cli.command()
+def extract_darts_v1_aggregated(grid: Grid, level: int):
+    """Extract RTS labels from DARTS-v1 Level-3 dataset.
 
-            grid_gdf[f"darts_{year}_rts_density"] = (
-                grid_gdf[f"darts_{year}_rts_area"] / grid_gdf[f"darts_{year}_covered_area"]
-            )
+    Creates a Darts-v1 xarray Dataset on the specified grid and level.
+    The Dataset contains the following variables:
+    - count: Number of RTS in the cell
+    - area_km2: Total area of RTS in the cell (in km^2)
+    - covered_area_km2: Area of the cell covered by DARTS (in km^2)
+    - coverage: Fraction of the cell covered by DARTS
+    - density: Density of RTS area per covered area (area_km2 / covered_area_km2)
+    Since the DARTS-v1 Level-2 dataset contains yearly data, the data is dissolved then exploded to obtain Level-3 data.
+    Thus each variable has only the dimension (cell_ids).
 
-            # Apply corrections to NaNs
-            covered = ~grid_gdf[f"darts_{year}_coverage"].isna()
-            grid_gdf.loc[covered, f"darts_{year}_rts_count"] = grid_gdf.loc[covered, f"darts_{year}_rts_count"].fillna(
-                0.0
-            )
-            grid_gdf.loc[covered, f"darts_{year}_rts_density"] = grid_gdf.loc[
-                covered, f"darts_{year}_rts_density"
-            ].fillna(0.0)
-            grid_gdf[f"darts_{year}_has_coverage"] = covered
-            grid_gdf[f"darts_{year}_has_rts"] = grid_gdf[f"darts_{year}_rts_count"] > 0
+    Args:
+        grid (Grid): The grid type to use.
+        level (int): The grid level to use.
 
-    grid_gdf["darts_has_coverage"] = grid_gdf[[f"darts_{year}_coverage" for year in years]].any(axis=1)
-    grid_gdf["darts_has_rts"] = grid_gdf[[f"darts_{year}_rts_count" for year in years]].any(axis=1)
+    """
+    with stopwatch("Load data"):
+        darts_l2 = gpd.read_parquet(darts_v1_l2_file)
+        darts_cov_l2 = gpd.read_parquet(darts_v1_l2_cov_file)
+        grid_gdf, cell_areas = _load_grid(grid, level)
+        # Remove overlapping labels by dissolving
+        darts_l2 = darts_l2[["geometry"]].dissolve().explode()
+        darts_cov_l2 = darts_cov_l2[["geometry"]].dissolve().explode()
 
-    darts_counts_columns = [c for c in grid_gdf.columns if c.startswith("darts_") and c.endswith("_rts_count")]
-    darts_counts = grid_gdf[darts_counts_columns]
-    grid_gdf["darts_rts_count"] = darts_counts.dropna(axis=0, how="all").sum(axis=1)
+    with stopwatch("Extract RTS labels"):
+        grid_l3 = grid_gdf.overlay(darts_l2.to_crs(grid_gdf.crs), how="intersection")
+        grid_cov_l3 = grid_gdf.overlay(darts_cov_l2.to_crs(grid_gdf.crs), how="intersection")
 
-    darts_density_columns = [c for c in grid_gdf.columns if c.startswith("darts_") and c.endswith("_rts_density")]
-    darts_density = grid_gdf[darts_density_columns]
-    grid_gdf["darts_rts_density"] = darts_density.dropna(axis=0, how="all").max(axis=1)
-
-    output_path = get_darts_rts_file(grid, level)
-    grid_gdf.to_parquet(output_path)
-    print(f"Saved RTS labels to {output_path}")
-    stopwatch.summary()
+    darts = _process_rts_grid(grid_l3, grid_cov_l3, cell_areas)
+    darts = _convert_xdggs(darts, grid, level)
+    output_path = get_darts_file(grid, level, version="v1-l3")
+    with stopwatch(f"Writing Darts v1 l3 to {output_path}"):
+        darts.to_zarr(output_path, consolidated=False, mode="w")
 
 
 @cli.command()
 def extract_darts_mllabels(grid: Grid, level: int):
+    """Extract RTS labels from the DARTS-mllabels dataset.
+
+    Creates a Darts-mllabels xarray Dataset on the specified grid and level.
+    The Dataset contains the following variables:
+    - count: Number of RTS in the cell
+    - area_km2: Total area of RTS in the cell (in km^2)
+    - covered_area_km2: Area of the cell covered by DARTS (in km^2)
+    - coverage: Fraction of the cell covered by DARTS
+    - density: Density of RTS area per covered area (area_km2 / covered_area_km2)
+    Since the DARTS-mllabels dataset contains not much data, all variables are aggregated over the entire time period.
+    Thus each variable has only the dimension (cell_ids).
+
+    Args:
+        grid (Grid): The grid type to use.
+        level (int): The grid level to use.
+
+    """
     with stopwatch("Load data"):
-        grid_gdf = grids.open(grid, level)
+        grid_gdf, cell_areas = _load_grid(grid, level)
         darts_mllabels = (
             gpd.GeoDataFrame(
                 pd.concat([gpd.read_file(f) for f in darts_ml_training_labels_repo.glob("**/TrainingLabel*.gpkg")])
@@ -118,34 +245,16 @@ def extract_darts_mllabels(grid: Grid, level: int):
             .to_crs(grid_gdf.crs)
         )
         darts_cov_mllabels = darts_cov_mllabels[["geometry"]].dissolve().explode()
+
     with stopwatch("Extract RTS labels"):
         grid_mllabels = grid_gdf.overlay(darts_mllabels.to_crs(grid_gdf.crs), how="intersection")
         grid_cov_mllabels = grid_gdf.overlay(darts_cov_mllabels.to_crs(grid_gdf.crs), how="intersection")
 
-    with stopwatch("Processing RTS"):
-        counts = grid_mllabels.groupby("cell_id").size()
-        grid_gdf["dartsml_rts_count"] = grid_gdf.cell_id.map(counts)
-
-        areas = grid_mllabels.groupby("cell_id").apply(lambda x: x.geometry.area.sum(), include_groups=False)
-        grid_gdf["dartsml_rts_area"] = grid_gdf.cell_id.map(areas)
-
-        areas_cov = grid_cov_mllabels.groupby("cell_id").apply(lambda x: x.geometry.area.sum(), include_groups=False)
-        grid_gdf["dartsml_covered_area"] = grid_gdf.cell_id.map(areas_cov)
-        grid_gdf["dartsml_coverage"] = grid_gdf["dartsml_covered_area"] / grid_gdf.geometry.area
-        grid_gdf["dartsml_rts_density"] = grid_gdf["dartsml_rts_area"] / grid_gdf["dartsml_covered_area"]
-
-        # Apply corrections to NaNs
-        covered = ~grid_gdf["dartsml_coverage"].isna()
-        grid_gdf.loc[covered, "dartsml_rts_count"] = grid_gdf.loc[covered, "dartsml_rts_count"].fillna(0.0)
-        grid_gdf.loc[covered, "dartsml_rts_density"] = grid_gdf.loc[covered, "dartsml_rts_density"].fillna(0.0)
-
-        grid_gdf["dartsml_has_coverage"] = covered
-        grid_gdf["dartsml_has_rts"] = grid_gdf["dartsml_rts_count"] > 0
-
-    output_path = get_darts_rts_file(grid, level, labels=True)
-    grid_gdf.to_parquet(output_path)
-    print(f"Saved RTS labels to {output_path}")
-    stopwatch.summary()
+    darts = _process_rts_grid(grid_mllabels, grid_cov_mllabels, cell_areas)
+    darts = _convert_xdggs(darts, grid, level)
+    output_path = get_darts_file(grid, level, version="mllabels")
+    with stopwatch(f"Writing Darts v1 to {output_path}"):
+        darts.to_zarr(output_path, consolidated=False, mode="w")
 
 
 def main():  # noqa: D103

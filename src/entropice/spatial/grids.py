@@ -31,7 +31,7 @@ traceback.install()
 pretty.install()
 
 
-def open(grid: Grid, level: int):
+def open(grid: Grid, level: int) -> gpd.GeoDataFrame:
     """Open a saved grid from parquet file.
 
     Args:
@@ -162,7 +162,7 @@ def create_global_hex_grid(resolution):
     grid = gpd.GeoDataFrame(
         {"cell_id": hex_id_list, "cell_area": hex_area_list, "geometry": hex_list},
         crs="EPSG:4326",
-    )
+    )  # ty:ignore[no-matching-overload]
 
     return grid
 
@@ -193,7 +193,7 @@ def create_global_healpix_grid(level: int):
     geometry = healpix_ds.dggs.cell_boundaries()
 
     # Create GeoDataFrame
-    grid = gpd.GeoDataFrame({"cell_id": cell_ids, "geometry": geometry}, crs="EPSG:4326")
+    grid = gpd.GeoDataFrame({"cell_id": cell_ids, "geometry": geometry}, crs="EPSG:4326")  # ty:ignore[no-matching-overload]
 
     grid["cell_area"] = grid.to_crs("EPSG:3413").geometry.area / 1e6  # Convert to km^2
 
@@ -250,18 +250,18 @@ def vizualize_grid(data: gpd.GeoDataFrame, grid: str, level: int) -> plt.Figure:
 
     """
     fig, ax = plt.subplots(1, 1, figsize=(10, 10), subplot_kw={"projection": ccrs.NorthPolarStereo()})
-    ax.set_extent([-180, 180, 50, 90], crs=ccrs.PlateCarree())
+    ax.set_extent([-180, 180, 50, 90], crs=ccrs.PlateCarree())  # ty:ignore[unresolved-attribute]
 
     # Add features
-    ax.add_feature(cfeature.LAND, zorder=0, edgecolor="black", facecolor="white")
-    ax.add_feature(cfeature.OCEAN, zorder=0, facecolor="lightgrey")
-    ax.add_feature(cfeature.COASTLINE)
-    ax.add_feature(cfeature.BORDERS, linestyle=":")
-    ax.add_feature(cfeature.LAKES, alpha=0.5)
-    ax.add_feature(cfeature.RIVERS)
+    ax.add_feature(cfeature.LAND, zorder=0, edgecolor="black", facecolor="white")  # ty:ignore[unresolved-attribute]
+    ax.add_feature(cfeature.OCEAN, zorder=0, facecolor="lightgrey")  # ty:ignore[unresolved-attribute]
+    ax.add_feature(cfeature.COASTLINE)  # ty:ignore[unresolved-attribute]
+    ax.add_feature(cfeature.BORDERS, linestyle=":")  # ty:ignore[unresolved-attribute]
+    ax.add_feature(cfeature.LAKES, alpha=0.5)  # ty:ignore[unresolved-attribute]
+    ax.add_feature(cfeature.RIVERS)  # ty:ignore[unresolved-attribute]
 
     # Add gridlines
-    gl = ax.gridlines(draw_labels=True)
+    gl = ax.gridlines(draw_labels=True)  # ty:ignore[unresolved-attribute]
     gl.top_labels = False
     gl.right_labels = False
 
@@ -292,7 +292,7 @@ def vizualize_grid(data: gpd.GeoDataFrame, grid: str, level: int) -> plt.Figure:
     verts = np.vstack([np.sin(theta), np.cos(theta)]).T
     circle = mpath.Path(verts * radius + center)
 
-    ax.set_boundary(circle, transform=ax.transAxes)
+    ax.set_boundary(circle, transform=ax.transAxes)  # ty:ignore[unresolved-attribute]
 
     return fig
 
