@@ -38,7 +38,7 @@ cli = cyclopts.App(name="alpha-earth")
 # 7454521782,230147807,10000000.
 
 
-def _batch_grid(grid_gdf: gpd.GeoDataFrame, n_partitions: int) -> Generator[pd.DataFrame]:
+def _batch_grid(grid_gdf: gpd.GeoDataFrame, n_partitions: int) -> Generator[gpd.GeoDataFrame]:
     # Simple partitioning by splitting the GeoDataFrame into n_partitions parts
     centroids = pd.DataFrame({"x": grid_gdf.geometry.centroid.x, "y": grid_gdf.geometry.centroid.y})
 

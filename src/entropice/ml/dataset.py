@@ -241,6 +241,26 @@ class TrainingSet:
     def __len__(self):
         return len(self.z)
 
+    def to_dataframe(self, split: Literal["train", "test"] | None) -> pd.DataFrame:
+        """Create a simple DataFrame for training with e.g. autogluon.
+
+        This function creates a DataFrame with features and target labels (called "y") for training.
+        The resulting dataframe contains no geometry information and drops all samples with NaN values.
+
+        Args:
+            task (Task): The task.
+            split (Literal["train", "test"] | None): If specified, only return the samples for the given split.
+
+        Returns:
+            pd.DataFrame: The training DataFrame.
+
+        """
+        dataset = self.targets[["y"]].join(self.features)
+        if split is not None:
+            dataset = dataset[self.split == split]
+        assert len(dataset) > 0, "No valid samples found after joining features and targets."
+        return dataset
+
 
 @cyclopts.Parameter("*")
 @dataclass(frozen=True, kw_only=True)
@@ -249,7 +269,6 @@ class DatasetEnsemble:
 
     grid: Grid
     level: int
-    target: TargetDataset
     members: list[L2SourceDataset] = field(
         default_factory=lambda: [
             "AlphaEarth",
@@ -325,8 +344,8 @@ class DatasetEnsemble:
         return grid_gdf
 
     @stopwatch.f("Getting target labels", print_kwargs=["task"])
-    def get_targets(self, task: Task) -> gpd.GeoDataFrame:
-        """Create a training target labels for a specific task.
+    def get_targets(self, target: TargetDataset, task: Task) -> gpd.GeoDataFrame:
+        """Create a training target labels for a specific target and task.
 
         The function reads the target dataset, filters it based on coverage,
         and prepares the target labels according to the specified task.
@@ -339,6 +358,7 @@ class DatasetEnsemble:
 
 
         Args:
+            target (TargetDataset): The target dataset to use.
             task (Task): The task.
 
         Returns:
@@ -349,13 +369,13 @@ class DatasetEnsemble:
                 For regression tasks, both "y" and "z" are numerical and identical.
 
         """
-        match (self.target, self.temporal_mode):
+        match (target, self.temporal_mode):
             case ("darts_v1" | "darts_v2", "feature" | "synopsis"):
-                version: Literal["v1-l3", "v2-l3"] = self.target.split("_")[1] + "-l3"  # ty:ignore[invalid-assignment]
+                version: Literal["v1-l3", "v2-l3"] = target.split("_")[1] + "-l3"  # ty:ignore[invalid-assignment]
                 target_store = entropice.utils.paths.get_darts_file(grid=self.grid, level=self.level, version=version)
                 targets = xr.open_zarr(target_store, consolidated=False)
             case ("darts_v1" | "darts_v2", int()):
-                version: Literal["v1", "v2"] = self.target.split("_")[1]  # ty:ignore[invalid-assignment]
+                version: Literal["v1", "v2"] = target.split("_")[1]  # ty:ignore[invalid-assignment]
                 target_store = entropice.utils.paths.get_darts_file(grid=self.grid, level=self.level, version=version)
                 targets = xr.open_zarr(target_store, consolidated=False).sel(year=self.temporal_mode)
             case ("darts_mllabels", str()):  # Years are not supported
@@ -364,7 +384,7 @@ class DatasetEnsemble:
                 )
                 targets = xr.open_zarr(target_store, consolidated=False)
             case _:
-                raise NotImplementedError(f"Target {self.target} on {self.temporal_mode} mode not supported.")
+                raise NotImplementedError(f"Target {target} on {self.temporal_mode} mode not supported.")
         targets = cast(xr.Dataset, targets)
         covered_cell_ids = targets["coverage"].where(targets["coverage"] > 0).dropna("cell_ids")["cell_ids"].to_series()
         targets = targets.sel(cell_ids=covered_cell_ids.to_numpy())
@@ -599,42 +619,11 @@ class DatasetEnsemble:
             batch_cell_ids = all_cell_ids.iloc[i : i + batch_size]
             yield self.make_features(cell_ids=batch_cell_ids, cache_mode=cache_mode)
 
-    @stopwatch.f("Creating training DataFrame", print_kwargs=["task", "cache_mode"])
-    def create_training_df(
-        self,
-        task: Task,
-        cache_mode: Literal["none", "overwrite", "read"] = "read",
-    ) -> pd.DataFrame:
-        """Create a simple DataFrame for training with e.g. autogluon.
-
-        This function creates a DataFrame with features and target labels (called "y") for training.
-        The resulting dataframe contains no geometry information and drops all samples with NaN values.
-        Does not split into train and test sets, also does not convert to arrays.
-        For more advanced use cases, use `create_training_set`.
-
-        Args:
-            task (Task): The task.
-            cache_mode (Literal["none", "read", "overwrite"], optional): Caching mode for feature creation.
-                "none": No caching.
-                "read": Read from cache if exists, otherwise create and save to cache.
-                "overwrite": Always create and save to cache, overwriting existing cache.
-                Defaults to "read".
-
-        Returns:
-            pd.DataFrame: The training DataFrame.
-
-        """
-        targets = self.get_targets(task)
-        assert len(targets) > 0, "No target samples found."
-        features = self.make_features(cell_ids=targets.index.to_series(), cache_mode=cache_mode)
-        dataset = targets[["y"]].join(features).dropna()
-        assert len(dataset) > 0, "No valid samples found after joining features and targets."
-        return dataset
-
-    @stopwatch.f("Creating training Dataset", print_kwargs=["task", "device", "cache_mode"])
+    @stopwatch.f("Creating training Dataset", print_kwargs=["task", "target", "device", "cache_mode"])
     def create_training_set(
         self,
         task: Task,
+        target: TargetDataset,
         device: Literal["cpu", "cuda", "torch"] = "cpu",
         cache_mode: Literal["none", "overwrite", "read"] = "read",
     ) -> TrainingSet:
@@ -645,6 +634,7 @@ class DatasetEnsemble:
 
         Args:
             task (Task): The task.
+            target (TargetDataset): The target dataset to use.
             device (Literal["cpu", "cuda", "torch"], optional): The device to move the data to. Defaults to "cpu".
             cache_mode (Literal["none", "read", "overwrite"], optional): Caching mode for feature creation.
                 "none": No caching.
@@ -657,7 +647,7 @@ class DatasetEnsemble:
                 Contains a lot of useful information for training and evaluation.
 
         """
-        targets = self.get_targets(task)
+        targets = self.get_targets(target, task)
         assert len(targets) > 0, "No target samples found."
         features = self.make_features(cell_ids=targets.index.to_series(), cache_mode=cache_mode).dropna()
         assert len(features) > 0, "No valid features found after dropping NaNs."

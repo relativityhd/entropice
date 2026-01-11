@@ -24,7 +24,7 @@ from entropice.ml.models import (
     get_model_hpo_config,
 )
 from entropice.utils.paths import get_cv_results_dir
-from entropice.utils.types import Model, Task
+from entropice.utils.types import Model, TargetDataset, Task
 
 traceback.install()
 pretty.install()
@@ -75,6 +75,7 @@ class CVSettings:
 
     n_iter: int = 2000
     task: Task = "binary"
+    target: TargetDataset = "darts_v1"
     model: Model = "espa"
 
 
@@ -106,7 +107,7 @@ def random_cv(
     set_config(array_api_dispatch=use_array_api)
 
     print("Creating training data...")
-    training_data = dataset_ensemble.create_training_set(task=settings.task, device=device)
+    training_data = dataset_ensemble.create_training_set(task=settings.task, target=settings.target, device=device)
     model_hpo_config = get_model_hpo_config(settings.model, settings.task)
     print(f"Using model: {settings.model} with parameters: {model_hpo_config.hp_config}")
     cv = KFold(n_splits=5, shuffle=True, random_state=42)
