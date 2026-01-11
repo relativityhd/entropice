@@ -229,7 +229,7 @@ class TrainingSet:
         """Label-Codes of the target categories, None if not categorical."""
         binned = self.targets["y"]
         if binned.dtype.name == "category":
-            return list(binned.cat.codes)
+            return list(range(len(binned.cat.categories)))
         else:
             return None
 
@@ -279,8 +279,9 @@ class DatasetEnsemble:
         ]
     )
     temporal_mode: TemporalMode = "synopsis"
-    dimension_filters: dict[L2SourceDataset, dict[str, list]] = field(default_factory=dict)
-    variable_filters: dict[L2SourceDataset, list[str]] = field(default_factory=dict)
+    # ?: We can't use L2SourceDataset as types here because cyclopts can't handle Literals as dict keys
+    dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
+    variable_filters: dict[str, list[str]] = field(default_factory=dict)
     add_lonlat: bool = True
 
     def __post_init__(self):
@@ -308,7 +309,6 @@ class DatasetEnsemble:
     def __hash__(self):
         return int(self.id(), 16)
 
-    @cache
     def id(self):
         """Return an unique, stable identifier based on the settings of this class."""
         return hashlib.blake2b(
@@ -319,7 +319,7 @@ class DatasetEnsemble:
     @cached_property
     def cell_ids(self) -> pd.Series:
         """Series of all cell-ids of the grid."""
-        return self.read_grid()["cell_id"]
+        return self.read_grid().index.to_series()
 
     @cached_property
     def geometries(self) -> pd.Series:
@@ -327,6 +327,7 @@ class DatasetEnsemble:
         return self.read_grid()["geometry"]
 
     @stopwatch("Reading grid")
+    @cache
     def read_grid(self) -> gpd.GeoDataFrame:
         """Load the grid dataframe and enrich it with lat-lon information."""
         grid_gdf = entropice.spatial.grids.open(grid=self.grid, level=self.level)

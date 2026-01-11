@@ -11,7 +11,17 @@ import toml
 import xarray as xr
 from rich import pretty, traceback
 from sklearn import set_config
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, jaccard_score, precision_score, recall_score
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    jaccard_score,
+    mean_absolute_error,
+    mean_squared_error,
+    precision_score,
+    r2_score,
+    recall_score,
+)
 from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
 
@@ -32,20 +42,29 @@ pretty.install()
 
 cli = cyclopts.App("entropice-training", config=cyclopts.config.Toml("training-config.toml"))  # ty:ignore[invalid-argument-type]
 
-_metrics = {
-    "binary": ["accuracy", "recall", "precision", "f1", "jaccard"],
-    "multiclass": [
-        "accuracy",  # equals "f1_micro", "precision_micro", "recall_micro", "recall_weighted"
-        "f1_macro",
-        "f1_weighted",
-        "precision_macro",
-        "precision_weighted",
-        "recall_macro",
-        "jaccard_micro",
-        "jaccard_macro",
-        "jaccard_weighted",
-    ],
-}
+
+def _get_metrics(task: Task) -> tuple[list[str], str]:
+    """Get the list of metrics for a given task."""
+    if task == "binary":
+        return ["accuracy", "recall", "precision", "f1", "jaccard"], "f1"
+    elif task in ["count_regimes", "density_regimes"]:
+        return [
+            "accuracy",  # equals "f1_micro", "precision_micro", "recall_micro", "recall_weighted"
+            "f1_macro",
+            "f1_weighted",
+            "precision_macro",
+            "precision_weighted",
+            "recall_macro",
+            "jaccard_micro",
+            "jaccard_macro",
+            "jaccard_weighted",
+        ], "f1_weighted"
+    else:
+        return [
+            "neg_mean_squared_error",
+            "neg_mean_absolute_error",
+            "r2",
+        ], "r2"
 
 
 # Compute other metrics - using predictions directly instead of re-predicting for each metric
@@ -65,6 +84,9 @@ _metric_functions = {
     "jaccard_micro": partial(jaccard_score, average="micro"),
     "jaccard_macro": partial(jaccard_score, average="macro"),
     "jaccard_weighted": partial(jaccard_score, average="weighted"),
+    "neg_mean_squared_error": mean_squared_error,
+    "neg_mean_absolute_error": mean_absolute_error,
+    "r2": r2_score,
 }
 
 
@@ -111,7 +133,7 @@ def random_cv(
     model_hpo_config = get_model_hpo_config(settings.model, settings.task)
     print(f"Using model: {settings.model} with parameters: {model_hpo_config.hp_config}")
     cv = KFold(n_splits=5, shuffle=True, random_state=42)
-    metrics = _metrics["binary" if settings.task == "binary" else "multiclass"]
+    metrics, refit = _get_metrics(settings.task)
     search = RandomizedSearchCV(
         model_hpo_config.model,
         model_hpo_config.search_space,
@@ -121,7 +143,7 @@ def random_cv(
         random_state=42,
         verbose=10,
         scoring=metrics,
-        refit="f1" if settings.task == "binary" else "f1_weighted",
+        refit=refit,
     )
 
     print(f"Starting RandomizedSearchCV with {search.n_iter} candidates...")
@@ -140,12 +162,15 @@ def random_cv(
     for param_name in sorted(model_hpo_config.hp_config.keys()):
         print(f"{param_name}: {best_parameters[param_name]}")
 
-    test_accuracy = search.score(
+    test_score = search.score(
         training_data.X.test,
         training_data.y.as_numpy().test if settings.model == "xgboost" else training_data.y.test,
     )
-    print(f"Accuracy of the best parameters using the inner CV of the random search: {search.best_score_:.3f}")
-    print(f"Accuracy on test set: {test_accuracy:.3f}")
+    print(
+        f"{refit.replace('_', ' ').capitalize()} of the best parameters using the inner CV"
+        f" of the random search: {search.best_score_:.3f}"
+    )
+    print(f"{refit.replace('_', ' ').capitalize()} on test set: {test_score:.3f}")
 
     results_dir = get_cv_results_dir(
         "random_search",
@@ -207,14 +232,14 @@ def random_cv(
 
     # Make confusion matrices for classification taasks
     if settings.task in ["binary", "count_regimes", "density_regimes"]:
-        labels = np.array(training_data.target_codes)
+        codes = np.array(training_data.target_codes)
         cm = xr.Dataset(
             {
-                "test": (("true_label", "predicted_label"), confusion_matrix(y.test, y_pred.test, labels=labels)),
-                "train": (("true_label", "predicted_label"), confusion_matrix(y.train, y_pred.train, labels=labels)),
+                "test": (("true_label", "predicted_label"), confusion_matrix(y.test, y_pred.test, labels=codes)),
+                "train": (("true_label", "predicted_label"), confusion_matrix(y.train, y_pred.train, labels=codes)),
                 "combined": (
                     ("true_label", "predicted_label"),
-                    confusion_matrix(y.combined, y_pred.combined, labels=labels),
+                    confusion_matrix(y.combined, y_pred.combined, labels=codes),
                 ),
             },
             coords={"true_label": training_data.target_labels, "predicted_label": training_data.target_labels},
@@ -248,7 +273,9 @@ def random_cv(
     preds = predict_proba(dataset_ensemble, model=best_estimator, device=device)
     if training_data.targets["y"].dtype == "category":
         preds["predicted"] = preds["predicted"].astype("category")
-        preds["predicted"].cat.categories = training_data.targets["y"].cat.categories
+        preds["predicted"] = preds["predicted"].cat.set_categories(
+            training_data.targets["y"].cat.categories, ordered=True
+        )
     print(f"Predicted probabilities DataFrame with {len(preds)} entries.")
     preds_file = results_dir / "predicted_probabilities.parquet"
     print(f"Storing predicted probabilities to {preds_file}")

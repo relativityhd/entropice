@@ -83,7 +83,7 @@ def _process_rts_grid(
         values=["geometry", "area_km2"],
         fill_value=0,
         aggfunc={"geometry": "count", "area_km2": "sum"},  # type: ignore[arg-type]
-    )
+    ).rename(columns={"geometry": "count"})
     rts: xr.Dataset = xr.Dataset.from_dataframe(rts)
     darts = xr.merge(
         [rts, covered_area.rename("covered_area_km2"), coverage.rename("coverage")], join="outer", fill_value=0

@@ -104,6 +104,7 @@ def get_model_hpo_config(model: str, task: Task, **model_kwargs) -> ModelHPOConf
                 eval_metric="mlogloss" if task != "binary" else "logloss",
                 tree_method="hist",
                 max_depth=10,
+                device="gpu",
                 **model_kwargs,
             )
             return ModelHPOConfig(clf, xgboost_hpconfig)
@@ -113,6 +114,7 @@ def get_model_hpo_config(model: str, task: Task, **model_kwargs) -> ModelHPOConf
                 eval_metric="rmse",
                 tree_method="hist",
                 max_depth=10,
+                device="gpu",
                 **model_kwargs,
             )
             return ModelHPOConfig(reg, xgboost_hpconfig)
