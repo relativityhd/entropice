@@ -1,17 +1,17 @@
 # ruff: noqa: N806
 """Inference runs on trained models."""
 
+from typing import Literal
+
 import cupy as cp
 import geopandas as gpd
 import pandas as pd
 import torch
-from cuml.ensemble import RandomForestClassifier
-from entropy import ESPAClassifier
 from rich import pretty, traceback
 from sklearn import set_config
-from xgboost.sklearn import XGBClassifier
 
 from entropice.ml.dataset import DatasetEnsemble
+from entropice.ml.models import SupportedModel
 
 traceback.install()
 pretty.install()
@@ -21,41 +21,40 @@ set_config(array_api_dispatch=True)
 
 def predict_proba(
     e: DatasetEnsemble,
-    clf: RandomForestClassifier | ESPAClassifier | XGBClassifier,
-    classes: list,
+    model: SupportedModel,
+    device: Literal["cpu", "cuda", "torch"] = "cuda",
 ) -> gpd.GeoDataFrame:
     """Get predicted probabilities for each cell.
 
     Args:
         e (DatasetEnsemble): The dataset ensemble configuration.
-        clf (BaseEstimator): The trained classifier to use for predictions.
-        classes (list): List of class names.
+        model: SupportedModel: The trained model to use for predictions.
+        device (Literal["cpu", "cuda", "torch"]): The device to use for predictions.
+            This must match with the state of the model!
 
     Returns:
-        list: A list of predicted probabilities for each cell.
+        gpd.GeoDataFrame: A GeoDataFrame with cell_id, predicted probability, and geometry.
 
     """
     # Predict in batches to avoid memory issues
-    batch_size = 10000
+    batch_size = 50000
     preds = []
 
-    for batch in e.create_batches(batch_size=batch_size):
-        cols_to_drop = ["geometry"]
-        if e.target == "darts_mllabels":
-            cols_to_drop += [col for col in batch.columns if col.startswith("dartsml_")]
-        else:
-            cols_to_drop += [col for col in batch.columns if col.startswith("darts_")]
-        X_batch = batch.drop(columns=cols_to_drop).dropna()
-
+    grid_gdf = e.read_grid()
+    for batch in e.create_inference_df(batch_size=batch_size):
         # Skip empty batches (all rows had NaN values)
-        if len(X_batch) == 0:
+        if len(batch) == 0:
             continue
 
-        cell_ids = X_batch.index.to_numpy()
-        cell_geoms = batch.loc[X_batch.index, "geometry"].to_numpy()
-        X_batch = X_batch.to_numpy(dtype="float64")
-        X_batch = torch.asarray(X_batch, device=0)
-        batch_preds = clf.predict(X_batch)
+        cell_ids = batch.index.to_numpy()
+        cell_geoms = grid_gdf.loc[batch.index, "geometry"].to_numpy()
+
+        X_batch = batch.to_numpy(dtype="float64")
+        if device == "torch":
+            X_batch = torch.from_numpy(X_batch).to("cuda")
+        elif device == "cuda":
+            X_batch = cp.asarray(X_batch)
+        batch_preds = model.predict(X_batch)
         if isinstance(batch_preds, cp.ndarray):
             batch_preds = batch_preds.get()
         elif torch.is_tensor(batch_preds):
@@ -63,9 +62,9 @@ def predict_proba(
         batch_preds = gpd.GeoDataFrame(
             {
                 "cell_id": cell_ids,
-                "predicted_class": [classes[i] for i in batch_preds],
+                "predicted": batch_preds,
                 "geometry": cell_geoms,
             },
-        ).set_crs(epsg=3413, inplace=False)
+        ).set_crs(grid_gdf.crs, inplace=False)
         preds.append(batch_preds)
     return gpd.GeoDataFrame(pd.concat(preds, ignore_index=True))

@@ -149,6 +149,36 @@ class SplittedArrays:
     train: torch.Tensor | np.ndarray | cp.ndarray
     test: torch.Tensor | np.ndarray | cp.ndarray
 
+    @cached_property
+    def combined(self) -> torch.Tensor | np.ndarray | cp.ndarray:
+        """Combined train and test arrays."""
+        if isinstance(self.train, torch.Tensor) and isinstance(self.test, torch.Tensor):
+            return torch.cat([self.train, self.test], dim=0)
+        elif isinstance(self.train, cp.ndarray) and isinstance(self.test, cp.ndarray):
+            return cp.concatenate([self.train, self.test], axis=0)
+        elif isinstance(self.train, np.ndarray) and isinstance(self.test, np.ndarray):
+            return np.concatenate([self.train, self.test], axis=0)
+        else:
+            raise TypeError("Incompatible types for train and test arrays.")
+
+    def as_numpy(self) -> "SplittedArrays":
+        """Return the arrays as numpy arrays."""
+        train_np = (
+            self.train.cpu().numpy()
+            if isinstance(self.train, torch.Tensor)
+            else self.train.get()
+            if isinstance(self.train, cp.ndarray)
+            else self.train
+        )
+        test_np = (
+            self.test.cpu().numpy()
+            if isinstance(self.test, torch.Tensor)
+            else self.test.get()
+            if isinstance(self.test, cp.ndarray)
+            else self.test
+        )
+        return SplittedArrays(train=train_np, test=test_np)
+
 
 @dataclass(frozen=True, eq=False)
 class TrainingSet:
@@ -185,12 +215,28 @@ class TrainingSet:
                 intervals.append((category_raw_values.min(), category_raw_values.max()))
         return intervals
 
-    @cached_property
-    def target_labels(self) -> list[str]:
-        """Labels of the target categories."""
+    @property
+    def target_labels(self) -> list[str] | None:
+        """Labels of the target categories, None if not categorical."""
         binned = self.targets["y"]
-        assert binned.dtype.name == "category", "Target labels are not categorical."
-        return list(binned.cat.categories)
+        if binned.dtype.name == "category":
+            return list(binned.cat.categories)
+        else:
+            return None
+
+    @property
+    def target_codes(self) -> list[int] | None:
+        """Label-Codes of the target categories, None if not categorical."""
+        binned = self.targets["y"]
+        if binned.dtype.name == "category":
+            return list(binned.cat.codes)
+        else:
+            return None
+
+    @property
+    def feature_names(self) -> list[str]:
+        """Names of the features."""
+        return self.features.columns.tolist()
 
     def __len__(self):
         return len(self.z)
@@ -538,7 +584,7 @@ class DatasetEnsemble:
                 "none": No caching.
                 "read": Read from cache if exists, otherwise create and save to cache.
                 "overwrite": Always create and save to cache, overwriting existing cache.
-                Defaults to "none".
+                Defaults to "read".
 
         Yields:
             Generator[pd.DataFrame]: Generator yielding DataFrames with features for inference.
@@ -572,7 +618,7 @@ class DatasetEnsemble:
                 "none": No caching.
                 "read": Read from cache if exists, otherwise create and save to cache.
                 "overwrite": Always create and save to cache, overwriting existing cache.
-                Defaults to "none".
+                Defaults to "read".
 
         Returns:
             pd.DataFrame: The training DataFrame.
@@ -604,7 +650,7 @@ class DatasetEnsemble:
                 "none": No caching.
                 "read": Read from cache if exists, otherwise create and save to cache.
                 "overwrite": Always create and save to cache, overwriting existing cache.
-                Defaults to "none".
+                Defaults to "read".
 
         Returns:
             TrainingSet: The training set.
