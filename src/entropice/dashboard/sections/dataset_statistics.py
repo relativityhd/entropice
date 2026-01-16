@@ -14,7 +14,7 @@ from entropice.dashboard.plots.dataset_statistics import (
     create_sample_count_bar_chart,
 )
 from entropice.dashboard.utils.colors import get_palette
-from entropice.dashboard.utils.stats import DatasetStatistics, MemberStatistics, load_all_default_dataset_statistics
+from entropice.dashboard.utils.stats import DatasetStatistics, MemberStatistics
 from entropice.ml.dataset import DatasetEnsemble
 from entropice.utils.types import (
     GridConfig,
@@ -436,9 +436,104 @@ def _render_aggregation_selection(
     return dimension_filters
 
 
+def render_ensemble_details(
+    selected_members: list[L2SourceDataset],
+    selected_member_stats: dict[L2SourceDataset, MemberStatistics],
+):
+    """Render ensemble-specific details: feature breakdown and member information.
+
+    This function displays the feature breakdown by data source and detailed
+    member information, independent of task or target selection. Can be reused
+    on other pages by supplying a dataset ensemble.
+
+    Args:
+        selected_members: List of selected member datasets
+        selected_member_stats: Statistics for selected members
+
+    """
+    # Calculate total features for selected members
+    total_features = sum(ms.feature_count for ms in selected_member_stats.values())
+
+    # Feature breakdown by source
+    st.markdown("#### Feature Breakdown by Data Source")
+
+    breakdown_data = []
+    for member, member_stats in selected_member_stats.items():
+        breakdown_data.append(
+            {
+                "Data Source": member,
+                "Number of Features": member_stats.feature_count,
+                "Percentage": f"{member_stats.feature_count / total_features * 100:.1f}%",
+            }
+        )
+
+    breakdown_df = pd.DataFrame(breakdown_data)
+
+    # Get all unique data sources and create color map
+    unique_members_for_color = sorted(selected_member_stats.keys())
+    source_color_map_raw = {}
+    for member in unique_members_for_color:
+        source = member.split("-")[0]
+        n_members = sum(1 for m in unique_members_for_color if m.split("-")[0] == source)
+        palette = get_palette(source, n_colors=n_members + 2)
+        idx = [m for m in unique_members_for_color if m.split("-")[0] == source].index(member)
+        source_color_map_raw[member] = palette[idx + 1]
+
+    # Create and display pie chart
+    fig = create_feature_distribution_pie(breakdown_df, source_color_map=source_color_map_raw)
+    st.plotly_chart(fig, width="stretch")
+
+    # Show detailed table
+    st.dataframe(breakdown_df, hide_index=True, width="stretch")
+
+    # Detailed member information
+    with st.expander("📦 Detailed Source Information", expanded=False):
+        # Create detailed table
+        member_details_dict = {
+            member: {
+                "feature_count": ms.feature_count,
+                "variable_names": ms.variable_names,
+                "dimensions": ms.dimensions,
+                "size_bytes": ms.size_bytes,
+            }
+            for member, ms in selected_member_stats.items()
+        }
+        details_df = create_member_details_table(member_details_dict)
+        st.dataframe(details_df, hide_index=True, width="stretch")
+
+        # Individual member details
+        for member, member_stats in selected_member_stats.items():
+            st.markdown(f"### {member}")
+
+            # Variables
+            st.markdown("**Variables:**")
+            vars_html = " ".join(
+                [
+                    f'<span style="background-color: #e3f2fd; color: #1976d2; padding: 4px 8px; '
+                    f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">{v}</span>'
+                    for v in member_stats.variable_names
+                ]
+            )
+            st.markdown(vars_html, unsafe_allow_html=True)
+
+            # Dimensions
+            st.markdown("**Dimensions:**")
+            dim_html = " ".join(
+                [
+                    f'<span style="background-color: #f3e5f5; color: #7b1fa2; padding: 4px 8px; '
+                    f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">'
+                    f"{dim_name}: {dim_size:,}</span>"
+                    for dim_name, dim_size in member_stats.dimensions.items()
+                ]
+            )
+            st.markdown(dim_html, unsafe_allow_html=True)
+
+            st.markdown("---")
+
+
 def _render_configuration_summary(
     selected_members: list[L2SourceDataset],
-    selected_member_stats: dict[str, MemberStatistics],
+    selected_member_stats: dict[L2SourceDataset, MemberStatistics],
     selected_target: TargetDataset,
     selected_task: Task,
     selected_temporal_mode: TemporalMode,
@@ -527,81 +622,8 @@ def _render_configuration_summary(
         )
         st.dataframe(class_dist_df, hide_index=True, width="stretch")
 
-    # Feature breakdown by source
-    st.markdown("#### Feature Breakdown by Data Source")
-
-    breakdown_data = []
-    for member, member_stats in selected_member_stats.items():
-        breakdown_data.append(
-            {
-                "Data Source": member,
-                "Number of Features": member_stats.feature_count,
-                "Percentage": f"{member_stats.feature_count / total_features * 100:.1f}%",
-            }
-        )
-
-    breakdown_df = pd.DataFrame(breakdown_data)
-
-    # Get all unique data sources and create color map
-    unique_members_for_color = sorted(selected_member_stats.keys())
-    source_color_map_raw = {}
-    for member in unique_members_for_color:
-        source = member.split("-")[0]
-        n_members = sum(1 for m in unique_members_for_color if m.split("-")[0] == source)
-        palette = get_palette(source, n_colors=n_members + 2)
-        idx = [m for m in unique_members_for_color if m.split("-")[0] == source].index(member)
-        source_color_map_raw[member] = palette[idx + 1]
-
-    # Create and display pie chart
-    fig = create_feature_distribution_pie(breakdown_df, source_color_map=source_color_map_raw)
-    st.plotly_chart(fig, width="stretch")
-
-    # Show detailed table
-    st.dataframe(breakdown_df, hide_index=True, width="stretch")
-
-    # Detailed member information
-    with st.expander("📦 Detailed Source Information", expanded=False):
-        # Create detailed table
-        member_details_dict = {
-            member: {
-                "feature_count": ms.feature_count,
-                "variable_names": ms.variable_names,
-                "dimensions": ms.dimensions,
-                "size_bytes": ms.size_bytes,
-            }
-            for member, ms in selected_member_stats.items()
-        }
-        details_df = create_member_details_table(member_details_dict)
-        st.dataframe(details_df, hide_index=True, width="stretch")
-
-        # Individual member details
-        for member, member_stats in selected_member_stats.items():
-            st.markdown(f"### {member}")
-
-            # Variables
-            st.markdown("**Variables:**")
-            vars_html = " ".join(
-                [
-                    f'<span style="background-color: #e3f2fd; color: #1976d2; padding: 4px 8px; '
-                    f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">{v}</span>'
-                    for v in member_stats.variable_names
-                ]
-            )
-            st.markdown(vars_html, unsafe_allow_html=True)
-
-            # Dimensions
-            st.markdown("**Dimensions:**")
-            dim_html = " ".join(
-                [
-                    f'<span style="background-color: #f3e5f5; color: #7b1fa2; padding: 4px 8px; '
-                    f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">'
-                    f"{dim_name}: {dim_size:,}</span>"
-                    for dim_name, dim_size in member_stats.dimensions.items()
-                ]
-            )
-            st.markdown(dim_html, unsafe_allow_html=True)
-
-            st.markdown("---")
+    # Render ensemble-specific details
+    render_ensemble_details(selected_members, selected_member_stats)
 
 
 @st.fragment
@@ -650,7 +672,9 @@ def render_configuration_explorer_tab(all_stats: DatasetStatsCache):
             # Use pre-computed statistics (much faster)
             stats = all_stats[grid_level_key][selected_temporal_mode]  # type: ignore[literal-required,index]
             # Filter to selected members only
-            selected_member_stats = {m: stats.members[m] for m in selected_members if m in stats.members}
+            selected_member_stats: dict[L2SourceDataset, MemberStatistics] = {
+                m: stats.members[m] for m in selected_members if m in stats.members
+            }
         else:
             # Create the actual ensemble with selected members and dimension filters
             ensemble = DatasetEnsemble(
@@ -663,7 +687,9 @@ def render_configuration_explorer_tab(all_stats: DatasetStatsCache):
             # Recompute stats with the filtered ensemble
             stats = DatasetStatistics.from_ensemble(ensemble)
             # Filter to selected members only
-            selected_member_stats = {m: stats.members[m] for m in selected_members if m in stats.members}
+            selected_member_stats: dict[L2SourceDataset, MemberStatistics] = {
+                m: stats.members[m] for m in selected_members if m in stats.members
+            }
 
         # Render configuration summary and statistics
         _render_configuration_summary(
@@ -678,15 +704,15 @@ def render_configuration_explorer_tab(all_stats: DatasetStatsCache):
         st.info("👆 Select at least one data source to see feature statistics")
 
 
-def render_dataset_statistics(all_stats: DatasetStatsCache):
+def render_dataset_statistics(
+    all_stats: DatasetStatsCache,
+    training_sample_df: pd.DataFrame,
+    feature_breakdown_df: pd.DataFrame,
+    comparison_df: pd.DataFrame,
+    inference_sample_df: pd.DataFrame,
+):
     """Render the dataset statistics section with sample and feature counts."""
     st.header("📈 Dataset Statistics")
-
-    all_stats: DatasetStatsCache = load_all_default_dataset_statistics()
-    training_sample_df = DatasetStatistics.get_target_sample_count_df(all_stats)
-    feature_breakdown_df = DatasetStatistics.get_feature_breakdown_df(all_stats)
-    comparison_df = DatasetStatistics.get_comparison_df(all_stats)
-    inference_sample_df = DatasetStatistics.get_inference_sample_count_df(all_stats)
 
     # Create tabs for different analysis views
     analysis_tabs = st.tabs(

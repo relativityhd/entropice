@@ -31,6 +31,20 @@ import streamlit as st
 from pypalettes import load_cmap
 
 
+def hex_to_rgb(hex_color: str) -> list[int]:
+    """Convert hex color to RGB list.
+
+    Args:
+        hex_color: Hex color string (e.g., '#FF5733').
+
+    Returns:
+        List of [R, G, B] values (0-255).
+
+    """
+    hex_color = hex_color.lstrip("#")
+    return [int(hex_color[i : i + 2], 16) for i in (0, 2, 4)]
+
+
 def get_cmap(variable: str) -> mcolors.Colormap:
     """Get a color palette by a "data" variable.
 

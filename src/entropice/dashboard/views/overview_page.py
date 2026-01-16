@@ -9,9 +9,7 @@ from entropice.dashboard.sections.experiment_results import (
     render_training_results_summary,
 )
 from entropice.dashboard.utils.loaders import load_all_training_results
-from entropice.dashboard.utils.stats import (
-    load_all_default_dataset_statistics,
-)
+from entropice.dashboard.utils.stats import DatasetStatistics, load_all_default_dataset_statistics
 
 
 def render_overview_page():
@@ -47,7 +45,12 @@ def render_overview_page():
 
     # Render dataset analysis section
     all_stats = load_all_default_dataset_statistics()
-    render_dataset_statistics(all_stats)
+    training_sample_df = DatasetStatistics.get_target_sample_count_df(all_stats)
+    feature_breakdown_df = DatasetStatistics.get_feature_breakdown_df(all_stats)
+    comparison_df = DatasetStatistics.get_comparison_df(all_stats)
+    inference_sample_df = DatasetStatistics.get_inference_sample_count_df(all_stats)
+
+    render_dataset_statistics(all_stats, training_sample_df, feature_breakdown_df, comparison_df, inference_sample_df)
 
     st.balloons()
     stopwatch.summary()
