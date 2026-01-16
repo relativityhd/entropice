@@ -21,7 +21,6 @@ from entropice.utils.types import (
     TargetDataset,
     Task,
     TemporalMode,
-    all_l2_source_datasets,
     all_target_datasets,
     all_tasks,
     all_temporal_modes,
@@ -43,7 +42,7 @@ class MemberStatistics:
     def compute(cls, e: DatasetEnsemble) -> dict[L2SourceDataset, "MemberStatistics"]:
         """Pre-compute the statistics for a specific dataset member."""
         member_stats = {}
-        for member in all_l2_source_datasets:
+        for member in e.members:
             ds = e.read_member(member, lazy=True)
             size_bytes = ds.nbytes
 
@@ -112,6 +111,29 @@ class DatasetStatistics:
     size_bytes: int  # Size of the dataset on disk in bytes
     members: dict[L2SourceDataset, MemberStatistics]  # Statistics per source dataset member
     target: dict[TargetDataset, dict[Task, TargetStatistics]]  # Statistics per target dataset and Task
+
+    @classmethod
+    def from_ensemble(cls, e: DatasetEnsemble) -> "DatasetStatistics":
+        """Compute dataset statistics from a DatasetEnsemble."""
+        grid_gdf = entropice.spatial.grids.open(e.grid, e.level)  # Ensure grid is registered
+        total_cells = len(grid_gdf)
+        target_statistics = {}
+        for target in all_target_datasets:
+            if isinstance(e.temporal_mode, int) and target == "darts_mllabels":
+                # darts_mllabels does not support year-based temporal modes
+                continue
+            target_statistics[target] = TargetStatistics.compute(e, target=target, total_cells=total_cells)
+        member_statistics = MemberStatistics.compute(e)
+
+        total_features = sum(ms.feature_count for ms in member_statistics.values())
+        total_size_bytes = sum(ms.size_bytes for ms in member_statistics.values())
+        return cls(
+            total_features=total_features,
+            total_cells=total_cells,
+            size_bytes=total_size_bytes,
+            members=member_statistics,
+            target=target_statistics,
+        )
 
     @staticmethod
     def get_target_sample_count_df(
