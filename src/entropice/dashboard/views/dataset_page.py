@@ -5,6 +5,7 @@ from typing import cast
 import streamlit as st
 from stopuhr import stopwatch
 
+from entropice.dashboard.sections.areas import render_area_information_tab
 from entropice.dashboard.sections.dataset_statistics import render_ensemble_details
 from entropice.dashboard.sections.targets import render_target_information_tab
 from entropice.dashboard.utils.stats import DatasetStatistics
@@ -120,6 +121,8 @@ def render_dataset_page():
         train_data_dict[target] = {}
         for task in all_tasks:
             train_data_dict[target][task] = ensemble.create_training_set(target=target, task=task)
+    # Preload the grid GeoDataFrame
+    grid_gdf = ensemble.read_grid()
 
     era5_members = [m for m in ensemble.members if m.startswith("ERA5")]
     # Create tabs for different data views
@@ -135,9 +138,11 @@ def render_dataset_page():
 
     with tabs[0]:
         st.header("🎯 Target Labels Visualization")
-        render_target_information_tab(train_data_dict)
+        if False:  #!  debug
+            render_target_information_tab(train_data_dict)
     with tabs[1]:
         st.header("📐 Areas Visualization")
+        render_area_information_tab(grid_gdf)
     tab_index = 2
     if "AlphaEarth" in ensemble.members:
         with tabs[tab_index]:
