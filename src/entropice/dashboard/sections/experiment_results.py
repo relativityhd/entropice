@@ -1,0 +1,158 @@
+"""Experiment Results Section for the Entropice Dashboard."""
+
+from datetime import datetime
+
+import streamlit as st
+
+from entropice.dashboard.utils.loaders import TrainingResult
+from entropice.utils.types import (
+    GridConfig,
+)
+
+
+def render_training_results_summary(training_results: list[TrainingResult]):
+    """Render summary metrics for training results."""
+    st.header("📊 Training Results Summary")
+    col1, col2, col3, col4 = st.columns(4)
+
+    with col1:
+        experiments = {tr.experiment for tr in training_results if tr.experiment}
+        st.metric("Experiments", len(experiments))
+
+    with col2:
+        st.metric("Total Runs", len(training_results))
+
+    with col3:
+        models = {tr.settings.model for tr in training_results}
+        st.metric("Model Types", len(models))
+
+    with col4:
+        latest = training_results[0]  # Already sorted by creation time
+        latest_datetime = datetime.fromtimestamp(latest.created_at).strftime("%Y-%m-%d %H:%M")
+        st.metric("Latest Run", latest_datetime)
+
+
+@st.fragment
+def render_experiment_results(training_results: list[TrainingResult]):  # noqa: C901
+    """Render detailed experiment results table and expandable details."""
+    st.header("🎯 Experiment Results")
+
+    # Filters
+    experiments = sorted({tr.experiment for tr in training_results if tr.experiment})
+    tasks = sorted({tr.settings.task for tr in training_results})
+    models = sorted({tr.settings.model for tr in training_results})
+    grids = sorted({f"{tr.settings.grid}-{tr.settings.level}" for tr in training_results})
+
+    # Create filter columns
+    filter_cols = st.columns(4)
+
+    with filter_cols[0]:
+        if experiments:
+            selected_experiment = st.selectbox(
+                "Experiment",
+                options=["All", *experiments],
+                index=0,
+            )
+        else:
+            selected_experiment = "All"
+
+    with filter_cols[1]:
+        selected_task = st.selectbox(
+            "Task",
+            options=["All", *tasks],
+            index=0,
+        )
+
+    with filter_cols[2]:
+        selected_model = st.selectbox(
+            "Model",
+            options=["All", *models],
+            index=0,
+        )
+
+    with filter_cols[3]:
+        selected_grid = st.selectbox(
+            "Grid",
+            options=["All", *grids],
+            index=0,
+        )
+
+    # Apply filters
+    filtered_results = training_results
+    if selected_experiment != "All":
+        filtered_results = [tr for tr in filtered_results if tr.experiment == selected_experiment]
+    if selected_task != "All":
+        filtered_results = [tr for tr in filtered_results if tr.settings.task == selected_task]
+    if selected_model != "All":
+        filtered_results = [tr for tr in filtered_results if tr.settings.model == selected_model]
+    if selected_grid != "All":
+        filtered_results = [tr for tr in filtered_results if f"{tr.settings.grid}-{tr.settings.level}" == selected_grid]
+
+    st.subheader("Results Table")
+
+    summary_df = TrainingResult.to_dataframe(filtered_results)
+    # Display with color coding for best scores
+    st.dataframe(
+        summary_df,
+        width="stretch",
+        hide_index=True,
+    )
+
+    # Expandable details for each result
+    st.subheader("Individual Experiment Details")
+
+    for tr in filtered_results:
+        tr_info = tr.display_info
+        display_name = tr_info.get_display_name("model_first")
+        with st.expander(display_name):
+            col1, col2 = st.columns([1, 2])
+
+            with col1:
+                grid_config = GridConfig.from_grid_level((tr.settings.grid, tr.settings.level))
+                st.write("**Configuration:**")
+                st.write(f"- **Experiment:** {tr.experiment}")
+                st.write(f"- **Task:** {tr.settings.task}")
+                st.write(f"- **Model:** {tr.settings.model}")
+                st.write(f"- **Grid:** {grid_config.display_name}")
+                st.write(f"- **Created At:** {tr_info.timestamp.strftime('%Y-%m-%d %H:%M')}")
+                st.write(f"- **Temporal Mode:** {tr.settings.temporal_mode}")
+                st.write(f"- **Members:** {', '.join(tr.settings.members)}")
+                st.write(f"- **CV Splits:** {tr.settings.cv_splits}")
+                st.write(f"- **Classes:** {tr.settings.classes}")
+
+                st.write("\n**Files:**")
+                for file in tr.files:
+                    if file.name == "search_settings.toml":
+                        st.write(f"- ⚙️ `{file.name}`")
+                    elif file.name == "best_estimator_model.pkl":
+                        st.write(f"- 🧮 `{file.name}`")
+                    elif file.name == "search_results.parquet":
+                        st.write(f"- 📊 `{file.name}`")
+                    elif file.name == "predicted_probabilities.parquet":
+                        st.write(f"- 🎯 `{file.name}`")
+                    else:
+                        st.write(f"- 📄 `{file.name}`")
+            with col2:
+                st.write("**CV Score Summary:**")
+
+                # Extract all test scores
+                metric_df = tr.get_metric_dataframe()
+                if metric_df is not None:
+                    st.dataframe(metric_df, width="stretch", hide_index=True)
+                else:
+                    st.write("No test scores found in results.")
+
+                # Show parameter space explored
+                if "initial_K" in tr.results.columns:  # Common parameter
+                    st.write("\n**Parameter Ranges Explored:**")
+                    for param in ["initial_K", "eps_cl", "eps_e"]:
+                        if param in tr.results.columns:
+                            min_val = tr.results[param].min()
+                            max_val = tr.results[param].max()
+                            unique_vals = tr.results[param].nunique()
+                            st.write(f"- **{param}:** {unique_vals} values ({min_val:.2e} to {max_val:.2e})")
+
+                with st.expander("Show CV Results DataFrame"):
+                    st.dataframe(tr.results, width="stretch", hide_index=True)
+
+            st.write(f"\n**Path:** `{tr.path}`")

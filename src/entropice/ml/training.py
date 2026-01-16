@@ -3,6 +3,7 @@
 import pickle
 from dataclasses import asdict, dataclass
 from functools import partial
+from pathlib import Path
 
 import cyclopts
 import numpy as np
@@ -115,17 +116,19 @@ class TrainingSettings(DatasetEnsemble, CVSettings):
 def random_cv(
     dataset_ensemble: DatasetEnsemble,
     settings: CVSettings = CVSettings(),
-):
+    experiment: str | None = None,
+) -> Path:
     """Perform random cross-validation on the training dataset.
 
     Args:
         dataset_ensemble (DatasetEnsemble): The dataset ensemble configuration.
         settings (CVSettings): The cross-validation settings.
+        experiment (str | None): Optional experiment name for results directory.
 
     """
     # Since we use cuml and xgboost libraries, we can only enable array API for ESPA
-    use_array_api = settings.model == "espa"
-    device = "torch" if use_array_api else "cuda"
+    use_array_api = settings.model != "xgboost"
+    device = "torch" if settings.model == "espa" else "cuda"
     set_config(array_api_dispatch=use_array_api)
 
     print("Creating training data...")
@@ -173,7 +176,8 @@ def random_cv(
     print(f"{refit.replace('_', ' ').capitalize()} on test set: {test_score:.3f}")
 
     results_dir = get_cv_results_dir(
-        "random_search",
+        experiment=experiment,
+        name="random_search",
         grid=dataset_ensemble.grid,
         level=dataset_ensemble.level,
         task=settings.task,
@@ -283,6 +287,7 @@ def random_cv(
 
     stopwatch.summary()
     print("Done.")
+    return results_dir
 
 
 if __name__ == "__main__":

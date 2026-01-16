@@ -15,12 +15,12 @@ type GridLevel = Literal[
     "healpix9",
     "healpix10",
 ]
-type TargetDataset = Literal["darts_v2", "darts_v1", "darts_mllabels", "darts_rts"]
+type TargetDataset = Literal["darts_v1", "darts_mllabels"]
 type L0SourceDataset = Literal["ArcticDEM", "ERA5", "AlphaEarth"]
 type L2SourceDataset = Literal["ArcticDEM", "ERA5-shoulder", "ERA5-seasonal", "ERA5-yearly", "AlphaEarth"]
 type Task = Literal["binary", "count_regimes", "density_regimes", "count", "density"]
 # TODO: Consider implementing a "timeseries" temporal mode
-type TemporalMode = Literal["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+type TemporalMode = Literal["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023]
 type Model = Literal["espa", "xgboost", "rf", "knn"]
 type Stage = Literal["train", "inference", "visualization"]
 
@@ -37,17 +37,20 @@ class GridConfig:
     sort_key: str
 
     @classmethod
-    def from_grid_level(cls, grid_level: GridLevel) -> "GridConfig":
+    def from_grid_level(cls, grid_level: GridLevel | tuple[Literal["hex", "healpix"], int]) -> "GridConfig":
         """Create a GridConfig from a GridLevel string."""
-        if grid_level.startswith("hex"):
-            grid = "hex"
-            level = int(grid_level[3:])
-        elif grid_level.startswith("healpix"):
-            grid = "healpix"
-            level = int(grid_level[7:])
+        if isinstance(grid_level, str):
+            if grid_level.startswith("hex"):
+                grid = "hex"
+                level = int(grid_level[3:])
+            elif grid_level.startswith("healpix"):
+                grid = "healpix"
+                level = int(grid_level[7:])
+            else:
+                raise ValueError(f"Invalid grid level: {grid_level}")
         else:
-            raise ValueError(f"Invalid grid level: {grid_level}")
-
+            grid, level = grid_level
+            grid_level: GridLevel = f"{grid}{level}"  # ty:ignore[invalid-assignment]
         display_name = f"{grid.capitalize()}-{level}"
 
         resmap: dict[str, Literal["sparse", "low", "medium"]] = {
@@ -74,8 +77,8 @@ class GridConfig:
 
 # Note: get_args() doesn't work with Python 3.12+ type statement, so we define explicit lists
 all_tasks: list[Task] = ["binary", "count_regimes", "density_regimes", "count", "density"]
-all_temporal_modes: list[TemporalMode] = ["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023, 2024]
-all_target_datasets: list[TargetDataset] = ["darts_mllabels", "darts_rts"]
+all_temporal_modes: list[TemporalMode] = ["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023]
+all_target_datasets: list[TargetDataset] = ["darts_v1", "darts_mllabels"]
 all_l2_source_datasets: list[L2SourceDataset] = [
     "ArcticDEM",
     "ERA5-shoulder",

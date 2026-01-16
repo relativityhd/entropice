@@ -3,29 +3,28 @@
 - Dataset statistics: Feature Counts, Class Distributions, Temporal Coverage, all per grid-level-combination
 """
 
+import pickle
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-import geopandas as gpd
 import pandas as pd
-import streamlit as st
-import xarray as xr
 from stopuhr import stopwatch
 
 import entropice.spatial.grids
 import entropice.utils.paths
 from entropice.dashboard.utils.loaders import TrainingResult
-from entropice.ml.dataset import DatasetEnsemble, bin_values, covcol, taskcol
+from entropice.ml.dataset import DatasetEnsemble
 from entropice.utils.types import (
-    Grid,
     GridLevel,
     L2SourceDataset,
     TargetDataset,
     Task,
+    TemporalMode,
     all_l2_source_datasets,
     all_target_datasets,
     all_tasks,
+    all_temporal_modes,
     grid_configs,
 )
 
@@ -41,90 +40,63 @@ class MemberStatistics:
     size_bytes: int  # Size of this member's data on disk in bytes
 
     @classmethod
-    def compute(cls, grid: Grid, level: int, member: L2SourceDataset) -> "MemberStatistics":
-        if member == "AlphaEarth":
-            store = entropice.utils.paths.get_embeddings_store(grid=grid, level=level)
-        elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
-            era5_agg = member.split("-")[1]
-            store = entropice.utils.paths.get_era5_stores(era5_agg, grid=grid, level=level)  # ty:ignore[invalid-argument-type]
-        elif member == "ArcticDEM":
-            store = entropice.utils.paths.get_arcticdem_stores(grid=grid, level=level)
-        else:
-            raise NotImplementedError(f"Member {member} not implemented.")
+    def compute(cls, e: DatasetEnsemble) -> dict[L2SourceDataset, "MemberStatistics"]:
+        """Pre-compute the statistics for a specific dataset member."""
+        member_stats = {}
+        for member in all_l2_source_datasets:
+            ds = e.read_member(member, lazy=True)
+            size_bytes = ds.nbytes
 
-        size_bytes = store.stat().st_size
-        ds = xr.open_zarr(store, consolidated=False)
+            n_cols_member = len(ds.data_vars)
+            for dim in ds.sizes:
+                if dim != "cell_ids":
+                    n_cols_member *= ds.sizes[dim]
 
-        # Delete all coordinates which are not in the dimension
-        for coord in ds.coords:
-            if coord not in ds.dims:
-                ds = ds.drop_vars(coord)
-        n_cols_member = len(ds.data_vars)
-        for dim in ds.sizes:
-            if dim != "cell_ids":
-                n_cols_member *= ds.sizes[dim]
-
-        return cls(
-            feature_count=n_cols_member,
-            variable_names=list(ds.data_vars),
-            dimensions=dict(ds.sizes),
-            coordinates=list(ds.coords),
-            size_bytes=size_bytes,
-        )
+            member_stats[member] = cls(
+                feature_count=n_cols_member,
+                variable_names=list(ds.data_vars),
+                dimensions=dict(ds.sizes),
+                coordinates=list(ds.coords),
+                size_bytes=size_bytes,
+            )
+        return member_stats
 
 
 @dataclass(frozen=True)
 class TargetStatistics:
     """Statistics for a specific target dataset."""
 
-    training_cells: dict[Task, int]  # Number of cells used for training
-    coverage: dict[Task, float]  # Percentage of total cells covered by training data
-    class_counts: dict[Task, dict[str, int]]  # Class name to count mapping per task
-    class_distribution: dict[Task, dict[str, float]]  # Class name to percentage mapping per task
-    size_bytes: int  # Size of the target dataset on disk in bytes
+    training_cells: int  # Number of cells used for training
+    coverage: float  # Percentage of total cells covered by training data
+    class_counts: dict[str, int] | None  # Class name to count mapping
+    class_distribution: dict[str, float] | None  # Class name to percentage mapping
 
     @classmethod
-    def compute(cls, grid: Grid, level: int, target: TargetDataset, total_cells: int) -> "TargetStatistics":
-        if target == "darts_rts":
-            target_store = entropice.utils.paths.get_darts_rts_file(grid=grid, level=level)
-        elif target == "darts_mllabels":
-            target_store = entropice.utils.paths.get_darts_rts_file(grid=grid, level=level, labels=True)
-        else:
-            raise NotImplementedError(f"Target {target} not implemented.")
-        target_gdf = gpd.read_parquet(target_store)
-        size_bytes = target_store.stat().st_size
-        training_cells: dict[Task, int] = {}
-        training_coverage: dict[Task, float] = {}
-        class_counts: dict[Task, dict[str, int]] = {}
-        class_distribution: dict[Task, dict[str, float]] = {}
+    def compute(cls, e: DatasetEnsemble, target: TargetDataset, total_cells: int) -> dict[Task, "TargetStatistics"]:
+        """Pre-compute the statistics for a specific target dataset."""
+        target_stats = {}
         for task in all_tasks:
-            task_col = taskcol[task][target]
-            cov_col = covcol[target]
+            targets = e.get_targets(target=target, task=task)
 
-            task_gdf = target_gdf[target_gdf[cov_col]]
-            training_cells[task] = len(task_gdf)
-            training_coverage[task] = len(task_gdf) / total_cells * 100
+            training_cells = len(targets)
+            training_coverage = len(targets) / total_cells * 100
 
-            model_labels = task_gdf[task_col].dropna()
-            if task == "binary":
-                binned = model_labels.map({False: "No RTS", True: "RTS"}).astype("category")
-            elif task == "count":
-                binned = bin_values(model_labels.astype(int), task=task)
-            elif task == "density":
-                binned = bin_values(model_labels, task=task)
+            if task in ["count", "density"]:
+                class_counts = None
+                class_distribution = None
             else:
-                raise ValueError("Invalid task.")
-            counts = binned.value_counts()
-            distribution = counts / counts.sum() * 100
-            class_counts[task] = counts.to_dict()  # ty:ignore[invalid-assignment]
-            class_distribution[task] = distribution.to_dict()
-        return TargetStatistics(
-            training_cells=training_cells,
-            coverage=training_coverage,
-            class_counts=class_counts,
-            class_distribution=class_distribution,
-            size_bytes=size_bytes,
-        )
+                assert targets["y"].dtype == "category", "Classification tasks must have categorical target dtype."
+                counts = targets["y"].value_counts()
+                distribution = counts / counts.sum() * 100
+                class_counts = counts.to_dict()
+                class_distribution = distribution.to_dict()
+            target_stats[task] = cls(
+                training_cells=training_cells,
+                coverage=training_coverage,
+                class_counts=class_counts,
+                class_distribution=class_distribution,
+            )
+        return target_stats
 
 
 @dataclass(frozen=True)
@@ -139,202 +111,165 @@ class DatasetStatistics:
     total_cells: int  # Total number of grid cells potentially covered
     size_bytes: int  # Size of the dataset on disk in bytes
     members: dict[L2SourceDataset, MemberStatistics]  # Statistics per source dataset member
-    target: dict[TargetDataset, TargetStatistics]  # Statistics per target dataset
+    target: dict[TargetDataset, dict[Task, TargetStatistics]]  # Statistics per target dataset and Task
 
     @staticmethod
-    def get_sample_count_df(
-        all_stats: dict[GridLevel, "DatasetStatistics"],
+    def get_target_sample_count_df(
+        all_stats: dict[GridLevel, dict[TemporalMode, "DatasetStatistics"]],
     ) -> pd.DataFrame:
         """Convert sample count data to DataFrame."""
         rows = []
         for grid_config in grid_configs:
-            stats = all_stats[grid_config.id]
-            for target_name, target_stats in stats.target.items():
-                for task in all_tasks:
-                    training_cells = target_stats.training_cells[task]
-                    coverage = target_stats.coverage[task]
+            mode_stats = all_stats[grid_config.id]
+            for temporal_mode, stats in mode_stats.items():
+                for target_name, target_stats in stats.target.items():
+                    # We can assume that all tasks have equal counts, since they only affect distribution, not presence
+                    target_task_stats = target_stats["binary"]
+                    n_samples = target_task_stats.training_cells
+                    coverage = target_task_stats.coverage
+                    for task, target_task_stats in target_stats.items():
+                        assert n_samples == target_task_stats.training_cells, (
+                            "Inconsistent sample counts across tasks for the same target."
+                        )
+                        assert coverage == target_task_stats.coverage, (
+                            "Inconsistent coverage across tasks for the same target."
+                        )
                     rows.append(
                         {
                             "Grid": grid_config.display_name,
-                            "Target": target_name.replace("darts_", ""),
-                            "Task": task.capitalize(),
-                            "Samples (Coverage)": training_cells,
+                            "Target": target_name.replace("_", " ").title(),
+                            "Temporal Mode": str(temporal_mode).capitalize(),
+                            "Samples (Coverage)": n_samples,
                             "Coverage %": coverage,
                             "Grid_Level_Sort": grid_config.sort_key,
                         }
                     )
-        return pd.DataFrame(rows)
+        return pd.DataFrame(rows).sort_values("Grid_Level_Sort").drop(columns="Grid_Level_Sort")
 
     @staticmethod
-    def get_feature_count_df(
-        all_stats: dict[GridLevel, "DatasetStatistics"],
+    def get_inference_sample_count_df(
+        all_stats: dict[GridLevel, dict[TemporalMode, "DatasetStatistics"]],
     ) -> pd.DataFrame:
         """Convert feature count data to DataFrame."""
         rows = []
         for grid_config in grid_configs:
-            stats = all_stats[grid_config.id]
-            data_sources = list(stats.members.keys())
-
-            # Determine minimum cells across all data sources
+            mode_stats = all_stats[grid_config.id]
+            # We can assume that all temporal modes have equal counts, since they only affect features, not samples
+            stats = mode_stats["feature"]
+            assert len(stats.members) > 0, "Dataset must have at least one member."
             min_cells = min(member_stats.dimensions["cell_ids"] for member_stats in stats.members.values())
 
-            # Get sample count from first target dataset (darts_rts)
-            first_target = stats.target["darts_rts"]
-            total_samples = first_target.training_cells["binary"]
+            for temporal_mode, stats in mode_stats.items():
+                assert len(stats.members) > 0, "Dataset must have at least one member."
+                assert (
+                    min(member_stats.dimensions["cell_ids"] for member_stats in stats.members.values()) == min_cells
+                ), "Inconsistent inference cell counts across temporal modes."
 
             rows.append(
                 {
                     "Grid": grid_config.display_name,
-                    "Total Features": stats.total_features,
-                    "Data Sources": len(data_sources),
                     "Inference Cells": min_cells,
-                    "Total Samples": total_samples,
                     "Grid_Level_Sort": grid_config.sort_key,
                 }
             )
-        return pd.DataFrame(rows)
+        return pd.DataFrame(rows).sort_values("Grid_Level_Sort").drop(columns="Grid_Level_Sort")
+
+    @staticmethod
+    def get_comparison_df(
+        all_stats: dict[GridLevel, dict[TemporalMode, "DatasetStatistics"]],
+    ) -> pd.DataFrame:
+        """Convert comparison data to DataFrame for detailed table."""
+        rows = []
+        for grid_config in grid_configs:
+            mode_stats = all_stats[grid_config.id]
+            for temporal_mode, stats in mode_stats.items():
+                min_cells = min(member_stats.dimensions["cell_ids"] for member_stats in stats.members.values())
+                rows.append(
+                    {
+                        "Grid": grid_config.display_name,
+                        "Temporal Mode": str(temporal_mode).capitalize(),
+                        "Total Features": f"{stats.total_features:,}",
+                        "Total Cells": f"{stats.total_cells:,}",
+                        "Min Cells": f"{min_cells:,}",
+                        "Size (MB)": f"{stats.size_bytes / (1024 * 1024):.2f}",
+                        "Grid_Level_Sort": grid_config.sort_key,
+                    }
+                )
+        return pd.DataFrame(rows).sort_values(["Grid_Level_Sort", "Temporal Mode"]).drop(columns="Grid_Level_Sort")
 
     @staticmethod
     def get_feature_breakdown_df(
-        all_stats: dict[GridLevel, "DatasetStatistics"],
+        all_stats: dict[GridLevel, dict[TemporalMode, "DatasetStatistics"]],
     ) -> pd.DataFrame:
         """Convert feature breakdown data to DataFrame for stacked/donut charts."""
         rows = []
         for grid_config in grid_configs:
-            stats = all_stats[grid_config.id]
-            for member_name, member_stats in stats.members.items():
-                rows.append(
-                    {
-                        "Grid": grid_config.display_name,
-                        "Data Source": member_name,
-                        "Number of Features": member_stats.feature_count,
-                        "Grid_Level_Sort": grid_config.sort_key,
-                    }
-                )
-        return pd.DataFrame(rows)
+            mode_stats = all_stats[grid_config.id]
+            added_year_temporal_mode = False
+            for temporal_mode, stats in mode_stats.items():
+                if added_year_temporal_mode:
+                    continue
+                if isinstance(temporal_mode, int):
+                    # Only add one year-based temporal mode for the breakdown
+                    added_year_temporal_mode = True
+                    temporal_mode = "Year-Based"
+                for member_name, member_stats in stats.members.items():
+                    rows.append(
+                        {
+                            "Grid": grid_config.display_name,
+                            "Temporal Mode": temporal_mode.capitalize(),
+                            "Member": member_name,
+                            "Number of Features": member_stats.feature_count,
+                            "Grid_Level_Sort": grid_config.sort_key,
+                        }
+                    )
+        return (
+            pd.DataFrame(rows)
+            .sort_values(["Grid_Level_Sort", "Temporal Mode", "Member"])
+            .drop(columns="Grid_Level_Sort")
+        )
 
 
-@st.cache_data
-def load_all_default_dataset_statistics() -> dict[GridLevel, DatasetStatistics]:
-    dataset_stats: dict[GridLevel, DatasetStatistics] = {}
+# @st.cache_data  # ty:ignore[invalid-argument-type]
+def load_all_default_dataset_statistics() -> dict[GridLevel, dict[TemporalMode, DatasetStatistics]]:
+    """Precompute dataset statistics for all grid-level combinations and temporal modes."""
+    cache_file = entropice.utils.paths.get_dataset_stats_cache()
+    if cache_file.exists():
+        with open(cache_file, "rb") as f:
+            dataset_stats = pickle.load(f)
+        return dataset_stats
+
+    dataset_stats: dict[GridLevel, dict[TemporalMode, DatasetStatistics]] = {}
     for grid_config in grid_configs:
+        dataset_stats[grid_config.id] = {}
         with stopwatch(f"Loading statistics for grid={grid_config.grid}, level={grid_config.level}"):
             grid_gdf = entropice.spatial.grids.open(grid_config.grid, grid_config.level)  # Ensure grid is registered
             total_cells = len(grid_gdf)
             assert total_cells > 0, "Grid must contain at least one cell."
-            target_statistics: dict[TargetDataset, TargetStatistics] = {}
-            for target in all_target_datasets:
-                target_statistics[target] = TargetStatistics.compute(
-                    grid=grid_config.grid,
-                    level=grid_config.level,
-                    target=target,
+            for temporal_mode in all_temporal_modes:
+                e = DatasetEnsemble(grid=grid_config.grid, level=grid_config.level, temporal_mode=temporal_mode)
+                target_statistics = {}
+                for target in all_target_datasets:
+                    if isinstance(temporal_mode, int) and target == "darts_mllabels":
+                        # darts_mllabels does not support year-based temporal modes
+                        continue
+                    target_statistics[target] = TargetStatistics.compute(e, target=target, total_cells=total_cells)
+                member_statistics = MemberStatistics.compute(e)
+
+                total_features = sum(ms.feature_count for ms in member_statistics.values())
+                total_size_bytes = sum(ms.size_bytes for ms in member_statistics.values())
+                dataset_stats[grid_config.id][temporal_mode] = DatasetStatistics(
+                    total_features=total_features,
                     total_cells=total_cells,
-                )
-            member_statistics: dict[L2SourceDataset, MemberStatistics] = {}
-            for member in all_l2_source_datasets:
-                member_statistics[member] = MemberStatistics.compute(
-                    grid=grid_config.grid, level=grid_config.level, member=member
+                    size_bytes=total_size_bytes,
+                    members=member_statistics,
+                    target=target_statistics,
                 )
 
-            total_features = sum(ms.feature_count for ms in member_statistics.values())
-            total_size_bytes = sum(ms.size_bytes for ms in member_statistics.values()) + sum(
-                ts.size_bytes for ts in target_statistics.values()
-            )
-            dataset_stats[grid_config.id] = DatasetStatistics(
-                total_features=total_features,
-                total_cells=total_cells,
-                size_bytes=total_size_bytes,
-                members=member_statistics,
-                target=target_statistics,
-            )
+    with open(cache_file, "wb") as f:
+        pickle.dump(dataset_stats, f)
 
     return dataset_stats
-
-
-@dataclass(frozen=True)
-class EnsembleMemberStatistics:
-    n_features: int  # Number of features from this member in the ensemble
-    p_features: float  # Percentage of features from this member in the ensemble
-    n_nanrows: int  # Number of rows which contain any NaN
-    size_bytes: int  # Size of this member's data in the ensemble in bytes
-
-    @classmethod
-    def compute(
-        cls,
-        dataset: gpd.GeoDataFrame,
-        member: L2SourceDataset,
-        n_features: int,
-    ) -> "EnsembleMemberStatistics":
-        if member == "AlphaEarth":
-            member_dataset = dataset[dataset.columns.str.startswith("embeddings_")]
-        elif member == "ArcticDEM":
-            member_dataset = dataset[dataset.columns.str.startswith("arcticdem_")]
-        elif member in ["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]:
-            era5_cols = dataset.columns.str.startswith("era5_")
-            cols_with_three_splits = era5_cols & (dataset.columns.str.count("_") == 2)
-            cols_with_four_splits = era5_cols & (dataset.columns.str.count("_") == 3)
-            cols_with_summer_winter = era5_cols & (dataset.columns.str.contains("_summer|_winter"))
-            if member == "ERA5-yearly":
-                member_dataset = dataset[cols_with_three_splits]
-            elif member == "ERA5-seasonal":
-                member_dataset = dataset[cols_with_summer_winter & cols_with_four_splits]
-            elif member == "ERA5-shoulder":
-                member_dataset = dataset[~cols_with_summer_winter & cols_with_four_splits]
-        else:
-            raise NotImplementedError(f"Member {member} not implemented.")
-        size_bytes_member = member_dataset.memory_usage(deep=True).sum()
-        n_features_member = len(member_dataset.columns)
-        p_features_member = n_features_member / n_features
-        n_rows_with_nan_member = member_dataset.isna().any(axis=1).sum()
-        return EnsembleMemberStatistics(
-            n_features=n_features_member,
-            p_features=p_features_member,
-            n_nanrows=n_rows_with_nan_member,
-            size_bytes=size_bytes_member,
-        )
-
-
-@dataclass(frozen=True)
-class EnsembleDatasetStatistics:
-    """Statistics for a specified composition / ensemble at a specific grid and level.
-
-    These statistics are meant to be only computed on user demand, thus by loading a dataset into memory.
-    That way, the real number of features and cells after NaN filtering can be reported.
-    """
-
-    n_features: int  # Number of features in the dataset
-    n_cells: int  # Number of grid cells covered
-    n_nanrows: int  # Number of rows which contain any NaN
-    size_bytes: int  # Size of the dataset on disk in bytes
-    members: dict[L2SourceDataset, EnsembleMemberStatistics]  # Statistics per source dataset member
-
-    @classmethod
-    def compute(cls, ensemble: DatasetEnsemble, dataset: gpd.GeoDataFrame | None = None) -> "EnsembleDatasetStatistics":
-        dataset = dataset or ensemble.create(filter_target_col=ensemble.covcol)
-        # Assert that no column in all-nan
-        assert not dataset.isna().all("index").any(), "Some input columns are all NaN"
-
-        size_bytes = dataset.memory_usage(deep=True).sum()
-        n_features = len(dataset.columns)
-        n_cells = len(dataset)
-
-        # Number of rows which contain any NaN
-        n_rows_with_nan = dataset.isna().any(axis=1).sum()
-
-        member_statistics: dict[L2SourceDataset, EnsembleMemberStatistics] = {}
-        for member in ensemble.members:
-            member_statistics[member] = EnsembleMemberStatistics.compute(
-                dataset=dataset,
-                member=member,
-                n_features=n_features,
-            )
-        return cls(
-            n_features=n_features,
-            n_cells=n_cells,
-            n_nanrows=n_rows_with_nan,
-            size_bytes=size_bytes,
-            members=member_statistics,
-        )
 
 
 @dataclass(frozen=True)
@@ -346,14 +281,14 @@ class TrainingDatasetStatistics:
     n_test_samples: int  # Number of cells used for testing
     train_test_ratio: float  # Ratio of training to test samples
 
-    class_labels: list[str]  # Ordered list of class labels
-    class_intervals: list[tuple[float, float] | tuple[int, int] | tuple[None, None]]  # Min/max raw values per class
-    n_classes: int  # Number of classes
+    class_labels: list[str] | None  # Ordered list of class labels
+    class_intervals: list[tuple[float, float] | tuple[int, int] | tuple[None, None]] | None  # Min/max raw values
+    n_classes: int | None  # Number of classes
 
-    training_class_counts: dict[str, int]  # Class counts in training set
-    training_class_distribution: dict[str, float]  # Class percentages in training set
-    test_class_counts: dict[str, int]  # Class counts in test set
-    test_class_distribution: dict[str, float]  # Class percentages in test set
+    training_class_counts: dict[str, int] | None  # Class counts in training set
+    training_class_distribution: dict[str, float] | None  # Class percentages in training set
+    test_class_counts: dict[str, int] | None  # Class counts in test set
+    test_class_distribution: dict[str, float] | None  # Class percentages in test set
 
     raw_value_min: float  # Minimum raw target value
     raw_value_max: float  # Maximum raw target value
@@ -361,7 +296,7 @@ class TrainingDatasetStatistics:
     raw_value_median: float  # Median raw target value
     raw_value_std: float  # Standard deviation of raw target values
 
-    imbalance_ratio: float  # Smallest class count / largest class count (overall)
+    imbalance_ratio: float | None  # Smallest class count / largest class count (overall)
     size_bytes: int  # Total memory usage of features in bytes
 
     @classmethod
@@ -369,57 +304,63 @@ class TrainingDatasetStatistics:
         cls,
         ensemble: DatasetEnsemble,
         task: Task,
-        dataset: gpd.GeoDataFrame | None = None,
+        target: TargetDataset,
     ) -> "TrainingDatasetStatistics":
-        dataset = dataset or ensemble.create(filter_target_col=ensemble.covcol)
-        categorical_dataset = ensemble._cat_and_split(dataset, task=task, device="cpu")
+        training_dataset = ensemble.create_training_set(task=task, target=target)
 
         # Sample counts
-        n_samples = len(categorical_dataset)
-        n_training_samples = len(categorical_dataset.y.train)
-        n_test_samples = len(categorical_dataset.y.test)
+        n_samples = len(training_dataset)
+        n_training_samples = (training_dataset.split == "train").sum()
+        n_test_samples = (training_dataset.split == "test").sum()
         train_test_ratio = n_training_samples / n_test_samples if n_test_samples > 0 else 0.0
 
         # Feature statistics
-        n_features = len(categorical_dataset.X.data.columns)
-        feature_names = list(categorical_dataset.X.data.columns)
-        size_bytes = categorical_dataset.X.data.memory_usage(deep=True).sum()
+        n_features = len(training_dataset.features.columns)
+        feature_names = training_dataset.features.columns.tolist()
+        size_bytes = training_dataset.features.memory_usage(deep=True).sum()
 
         # Class information
-        class_labels = categorical_dataset.y.labels
-        class_intervals = categorical_dataset.y.intervals
-        n_classes = len(class_labels)
+        class_labels = training_dataset.target_labels
+        if class_labels is None:
+            class_intervals = None
+            n_classes = None
+            training_class_counts = None
+            training_class_distribution = None
+            test_class_counts = None
+            test_class_distribution = None
+            imbalance_ratio = None
+        else:
+            class_intervals = training_dataset.target_intervals
+            n_classes = len(class_labels)
 
-        # Training class distribution
-        train_y_series = pd.Series(categorical_dataset.y.train)
-        train_counts = train_y_series.value_counts().sort_index()
-        training_class_counts = {class_labels[i]: int(train_counts.get(i, 0)) for i in range(n_classes)}
-        train_total = sum(training_class_counts.values())
-        training_class_distribution = {
-            k: (v / train_total * 100) if train_total > 0 else 0.0 for k, v in training_class_counts.items()
-        }
+            train_y = training_dataset.targets[training_dataset.split == "train"]["y"]
+            test_y = training_dataset.targets[training_dataset.split == "test"]["y"]
 
-        # Test class distribution
-        test_y_series = pd.Series(categorical_dataset.y.test)
-        test_counts = test_y_series.value_counts().sort_index()
-        test_class_counts = {class_labels[i]: int(test_counts.get(i, 0)) for i in range(n_classes)}
-        test_total = sum(test_class_counts.values())
-        test_class_distribution = {
-            k: (v / test_total * 100) if test_total > 0 else 0.0 for k, v in test_class_counts.items()
-        }
+            train_counts = train_y.value_counts().sort_index()
+            training_class_counts = {class_labels[i]: int(train_counts.get(i, 0)) for i in range(n_classes)}
+            train_total = sum(training_class_counts.values())
+            training_class_distribution = {
+                k: (v / train_total * 100) if train_total > 0 else 0.0 for k, v in training_class_counts.items()
+            }
+            test_counts = test_y.value_counts().sort_index()
+            test_class_counts = {class_labels[i]: int(test_counts.get(i, 0)) for i in range(n_classes)}
+            test_total = sum(test_class_counts.values())
+            test_class_distribution = {
+                k: (v / test_total * 100) if test_total > 0 else 0.0 for k, v in test_class_counts.items()
+            }
+
+            # Imbalance ratio (smallest class / largest class across both splits)
+            all_counts = list(train_counts.values()) + list(test_class_counts.values())
+            nonzero_counts = [c for c in all_counts if c > 0]
+            imbalance_ratio = min(nonzero_counts) / max(nonzero_counts) if nonzero_counts else 0.0
 
         # Raw value statistics
-        raw_values = categorical_dataset.y.raw_values
+        raw_values = training_dataset.targets["z"]
         raw_value_min = float(raw_values.min())
         raw_value_max = float(raw_values.max())
         raw_value_mean = float(raw_values.mean())
         raw_value_median = float(raw_values.median())
         raw_value_std = float(raw_values.std())
-
-        # Imbalance ratio (smallest class / largest class across both splits)
-        all_counts = list(training_class_counts.values()) + list(test_class_counts.values())
-        nonzero_counts = [c for c in all_counts if c > 0]
-        imbalance_ratio = min(nonzero_counts) / max(nonzero_counts) if nonzero_counts else 0.0
 
         return cls(
             n_samples=n_samples,

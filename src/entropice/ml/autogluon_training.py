@@ -48,7 +48,7 @@ class AutoGluonSettings:
 class AutoGluonTrainingSettings(DatasetEnsemble, AutoGluonSettings):
     """Combined settings for AutoGluon training."""
 
-    classes: list[str]
+    classes: list[str] | None
     problem_type: str
 
 
@@ -228,7 +228,7 @@ def autogluon_train(
     combined_settings = AutoGluonTrainingSettings(
         **asdict(settings),
         **asdict(dataset_ensemble),
-        classes=training_data.y.labels,
+        classes=training_data.target_labels,
         problem_type=problem_type,
     )
     settings_file = results_dir / "training_settings.toml"

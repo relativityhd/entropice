@@ -78,7 +78,7 @@ def _collapse_to_dataframe(ds: xr.Dataset | xr.DataArray) -> pd.DataFrame:
         collapsed.loc[tuple(range(len(collapsed.index.names)))] = np.nan
     pivcols = set(collapsed.index.names) - {"cell_ids"}
     collapsed = collapsed.pivot_table(index="cell_ids", columns=pivcols)
-    collapsed.columns = ["_".join(v) for v in collapsed.columns]
+    collapsed.columns = ["_".join(map(str, v)) for v in collapsed.columns]
     if use_dummy:
         collapsed = collapsed.dropna(how="all")
     return collapsed
@@ -378,7 +378,8 @@ class DatasetEnsemble:
             case ("darts_v1" | "darts_v2", int()):
                 version: Literal["v1", "v2"] = target.split("_")[1]  # ty:ignore[invalid-assignment]
                 target_store = entropice.utils.paths.get_darts_file(grid=self.grid, level=self.level, version=version)
-                targets = xr.open_zarr(target_store, consolidated=False).sel(year=self.temporal_mode)
+                targets = xr.open_zarr(target_store, consolidated=False)
+                targets = targets.sel(year=self.temporal_mode)
             case ("darts_mllabels", str()):  # Years are not supported
                 target_store = entropice.utils.paths.get_darts_file(
                     grid=self.grid, level=self.level, version="mllabels"
@@ -467,6 +468,10 @@ class DatasetEnsemble:
 
         # Apply the temporal mode
         match (member.split("-"), self.temporal_mode):
+            case (["ArcticDEM"], _):
+                pass  # No temporal dimension
+            case (_, "feature"):
+                pass
             case (["ERA5", _] | ["AlphaEarth"], "synopsis"):
                 ds_mean = ds.mean(dim="year")
                 ds_trend = ds.polyfit(dim="year", deg=1).sel(degree=1, drop=True)
@@ -475,12 +480,8 @@ class DatasetEnsemble:
                     {var: str(var).replace("_polyfit_coefficients", "_trend") for var in ds_trend.data_vars}
                 )
                 ds = xr.merge([ds_mean, ds_trend])
-            case (["ArcticDEM"], "synopsis"):
-                pass  # No temporal dimension
             case (_, int() as year):
                 ds = ds.sel(year=year, drop=True)
-            case (_, "feature"):
-                pass
             case _:
                 raise NotImplementedError(f"Temporal mode {self.temporal_mode} not implemented for member {member}.")
 
@@ -556,7 +557,7 @@ class DatasetEnsemble:
         cell_ids: pd.Series,
         era5_agg: Literal["yearly", "seasonal", "shoulder"],
     ) -> pd.DataFrame:
-        era5 = self.read_member("ERA5-" + era5_agg, cell_ids=cell_ids, lazy=False)
+        era5 = self.read_member("ERA5-" + era5_agg, cell_ids=cell_ids, lazy=True)
         era5_df = _collapse_to_dataframe(era5)
         era5_df.columns = [f"era5_{col}" for col in era5_df.columns]
         # Ensure all target cell_ids are present, fill missing with NaN
@@ -565,7 +566,10 @@ class DatasetEnsemble:
 
     @stopwatch("Preparing AlphaEarth Embeddings")
     def _prep_embeddings(self, cell_ids: pd.Series) -> pd.DataFrame:
-        embeddings = self.read_member("AlphaEarth", cell_ids=cell_ids, lazy=False)["embeddings"]
+        embeddings = self.read_member("AlphaEarth", cell_ids=cell_ids, lazy=True)
+        # For non-synopsis modes there is only a single data variable "embeddings"
+        if self.temporal_mode != "synopsis":
+            embeddings = embeddings["embeddings"]
         embeddings_df = _collapse_to_dataframe(embeddings)
         embeddings_df.columns = [f"embeddings_{col}" for col in embeddings_df.columns]
         # Ensure all target cell_ids are present, fill missing with NaN
@@ -574,7 +578,7 @@ class DatasetEnsemble:
 
     @stopwatch("Preparing ArcticDEM")
     def _prep_arcticdem(self, cell_ids: pd.Series) -> pd.DataFrame:
-        arcticdem = self.read_member("ArcticDEM", cell_ids=cell_ids, lazy=True)
+        arcticdem = self.read_member("ArcticDEM", cell_ids=cell_ids, lazy=False)
         if len(arcticdem["cell_ids"]) == 0:
             # No data for these cells - create empty DataFrame with expected columns
             # Use the Dataset metadata to determine column structure
@@ -620,7 +624,7 @@ class DatasetEnsemble:
             batch_cell_ids = all_cell_ids.iloc[i : i + batch_size]
             yield self.make_features(cell_ids=batch_cell_ids, cache_mode=cache_mode)
 
-    @stopwatch.f("Creating training Dataset", print_kwargs=["task", "target", "device", "cache_mode"])
+    # @stopwatch.f("Creating training Dataset", print_kwargs=["task", "target", "device", "cache_mode"])
     def create_training_set(
         self,
         task: Task,

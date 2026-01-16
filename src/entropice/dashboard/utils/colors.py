@@ -90,7 +90,15 @@ def get_palette(variable: str, n_colors: int) -> list[str]:
         A list of hex color strings.
 
     """
-    cmap = get_cmap(variable).resampled(n_colors)
+    # Hardcode some common variables to specific colormaps
+    if variable == "ERA5":
+        cmap = load_cmap(name="blue_material").resampled(n_colors)
+    elif variable == "ArcticDEM":
+        cmap = load_cmap(name="deep_purple_material").resampled(n_colors)
+    elif variable == "AlphaEarth":
+        cmap = load_cmap(name="green_material").resampled(n_colors)
+    else:
+        cmap = get_cmap(variable).resampled(n_colors)
     colors = [mcolors.to_hex(cmap(i)) for i in range(cmap.N)]
     return colors
 

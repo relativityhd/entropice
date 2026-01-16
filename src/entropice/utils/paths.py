@@ -139,7 +139,14 @@ def get_features_cache(ensemble_id: str, cells_hash: str) -> Path:
     return cache_dir / f"cells_{cells_hash}.parquet"
 
 
+def get_dataset_stats_cache() -> Path:
+    cache_dir = DATASET_ENSEMBLES_DIR / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir / "dataset_stats.pckl"
+
+
 def get_cv_results_dir(
+    experiment: str | None,
     name: str,
     grid: Grid,
     level: int,
@@ -147,7 +154,12 @@ def get_cv_results_dir(
 ) -> Path:
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    results_dir = RESULTS_DIR / f"{gridname}_{name}_cv{now}_{task}"
+    if experiment is not None:
+        experiment_dir = RESULTS_DIR / experiment
+        experiment_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        experiment_dir = RESULTS_DIR
+    results_dir = experiment_dir / f"{gridname}_{name}_cv{now}_{task}"
     results_dir.mkdir(parents=True, exist_ok=True)
     return results_dir
 
