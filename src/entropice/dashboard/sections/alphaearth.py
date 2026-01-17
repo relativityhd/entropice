@@ -1,5 +1,7 @@
 """AlphaEarth embeddings dashboard section."""
 
+from typing import cast
+
 import geopandas as gpd
 import matplotlib.colors as mcolors
 import numpy as np
@@ -61,21 +63,18 @@ def _render_embedding_map(embedding_values: xr.DataArray, grid_gdf: gpd.GeoDataF
         """
     )
 
-    cols = st.columns([4, 1])
-    with cols[0]:
-        if "year" in embedding_values.dims or "year" in embedding_values.coords:
-            year_values = embedding_values["year"].values.tolist()
-            year = st.slider(
-                "Select Year",
-                min_value=int(min(year_values)),
-                max_value=int(max(year_values)),
-                value=int(max(year_values)),
-                step=1,
-                help="Select the year for which to visualize the embeddings.",
-            )
-            embedding_values = embedding_values.sel(year=year)
-    with cols[1]:
-        make_3d_map = st.checkbox("3D Map", value=True)
+    if "year" in embedding_values.dims or "year" in embedding_values.coords:
+        year_values = embedding_values["year"].values.tolist()
+        year = st.slider(
+            "Select Year",
+            min_value=int(min(year_values)),
+            max_value=int(max(year_values)),
+            value=int(max(year_values)),
+            step=1,
+            help="Select the year for which to visualize the embeddings.",
+        )
+        embedding_values = embedding_values.sel(year=year)
+    make_3d_map = cast(bool, st.toggle("3D Map", value=True, key="embedding_map_3d"))
 
     # Check if subsampling will occur
     n_cells = len(embedding_values["cell_ids"])

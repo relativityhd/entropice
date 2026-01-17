@@ -1,14 +1,16 @@
 """Data page: Visualization of the data."""
 
-from typing import cast
+from typing import Literal, cast
 
 import streamlit as st
 import xarray as xr
 from stopuhr import stopwatch
 
 from entropice.dashboard.sections.alphaearth import render_alphaearth_tab
+from entropice.dashboard.sections.arcticdem import render_arcticdem_tab
 from entropice.dashboard.sections.areas import render_area_information_tab
 from entropice.dashboard.sections.dataset_statistics import render_ensemble_details
+from entropice.dashboard.sections.era5 import render_era5_tab
 from entropice.dashboard.sections.targets import render_target_information_tab
 from entropice.dashboard.utils.loaders import load_training_sets
 from entropice.dashboard.utils.stats import DatasetStatistics
@@ -130,20 +132,21 @@ def render_dataset_page():
         tab_names.append("🌍 AlphaEarth")
     if "ArcticDEM" in ensemble.members:
         tab_names.append("🏔️ ArcticDEM")
-    era5_members = [m for m in ensemble.members if m.startswith("ERA5")]
+    era5_members = cast(
+        list[Literal["ERA5-yearly", "ERA5-seasonal", "ERA5-shoulder"]],
+        [m for m in ensemble.members if m.startswith("ERA5")],
+    )
     if era5_members:
         tab_names.append("🌡️ ERA5")
     tabs = st.tabs(tab_names)
 
     with tabs[0]:
         st.header("🎯 Target Labels Visualization")
-        if False:  # ! DEBUG
-            train_data_dict = load_training_sets(ensemble)
-            render_target_information_tab(train_data_dict)
+        train_data_dict = load_training_sets(ensemble)
+        render_target_information_tab(train_data_dict)
     with tabs[1]:
         st.header("📐 Areas Visualization")
-        if False:  # ! DEBUG
-            render_area_information_tab(grid_gdf)
+        render_area_information_tab(grid_gdf)
     tab_index = 2
     if "AlphaEarth" in ensemble.members:
         with tabs[tab_index]:
@@ -155,10 +158,16 @@ def render_dataset_page():
     if "ArcticDEM" in ensemble.members:
         with tabs[tab_index]:
             st.header("🏔️ ArcticDEM Visualization")
+            arcticdem_ds = member_datasets["ArcticDEM"].compute()
+            arcticdem_stats = stats.members["ArcticDEM"]
+            render_arcticdem_tab(arcticdem_ds, grid_gdf, arcticdem_stats)
         tab_index += 1
     if era5_members:
         with tabs[tab_index]:
             st.header("🌡️ ERA5 Visualization")
+            era5_member_dataset = {m: member_datasets[m] for m in era5_members}
+            era5_member_stats = {m: stats.members[m] for m in era5_members}
+            render_era5_tab(era5_member_dataset, grid_gdf, era5_member_stats)
 
     st.balloons()
     stopwatch.summary()

@@ -446,8 +446,6 @@ def render_member_details(member: str, member_stats: MemberStatistics):
         member_stats: Statistics for the member
 
     """
-    st.markdown(f"### {member}")
-
     # Variables
     st.markdown("**Variables:**")
     vars_html = " ".join(
@@ -539,6 +537,7 @@ def render_ensemble_details(
 
         # Individual member details
         for member, stats in selected_member_stats.items():
+            st.markdown(f"### {member}")
             render_member_details(member, stats)
             st.divider()
 

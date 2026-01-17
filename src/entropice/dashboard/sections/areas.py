@@ -14,16 +14,14 @@ from entropice.dashboard.utils.colors import get_cmap
 def _render_area_map(grid_gdf: gpd.GeoDataFrame):
     st.subheader("Spatial Distribution of Grid Cell Areas")
 
-    cols = st.columns([4, 1])
-    with cols[0]:
-        metric = st.selectbox(
-            "Metric",
-            options=["cell_area", "land_area", "water_area", "land_ratio"],
-            format_func=lambda x: x.replace("_", " ").title(),
-            key="metric",
-        )
-    with cols[1]:
-        make_3d_map = cast(bool, st.checkbox("3D Map", value=True))
+    metric = st.selectbox(
+        "Metric",
+        options=["cell_area", "land_area", "water_area", "land_ratio"],
+        format_func=lambda x: x.replace("_", " ").title(),
+        key="metric",
+    )
+
+    make_3d_map = cast(bool, st.toggle("3D Map", value=True, key="area_map_3d"))
 
     map_deck = create_grid_areas_map(grid_gdf, metric, make_3d_map)
     st.pydeck_chart(map_deck)

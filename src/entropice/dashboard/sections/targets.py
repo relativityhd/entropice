@@ -185,9 +185,9 @@ def _render_target_map(train_data_dict: dict[TargetDataset, dict[Task, TrainingS
         )
     with cols[2]:
         # Controls weather a 3D map or a 2D map is shown
-        make_3d_map = cast(bool, st.checkbox("3D Map", value=True))
+        make_3d_map = cast(bool, st.toggle("3D Map", value=True, key="target_map_3d"))
         # Controls what should be shows, either the split or the labels / values
-        show_split = cast(bool, st.checkbox("Show Train/Test Split", value=False))
+        show_split = cast(bool, st.checkbox("Show Train/Test Split", value=False, key="target_map_show_split"))
 
     training_set = train_data_dict[selected_target][selected_task]
     map_deck = create_target_spatial_distribution_map(training_set, make_3d_map, show_split, selected_task)
