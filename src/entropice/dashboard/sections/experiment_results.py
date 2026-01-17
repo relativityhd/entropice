@@ -52,6 +52,7 @@ def render_experiment_results(training_results: list[TrainingResult]):  # noqa: 
                 "Experiment",
                 options=["All", *experiments],
                 index=0,
+                key="exp_results_experiment",
             )
         else:
             selected_experiment = "All"
@@ -61,6 +62,7 @@ def render_experiment_results(training_results: list[TrainingResult]):  # noqa: 
             "Task",
             options=["All", *tasks],
             index=0,
+            key="exp_results_task",
         )
 
     with filter_cols[2]:
@@ -68,6 +70,7 @@ def render_experiment_results(training_results: list[TrainingResult]):  # noqa: 
             "Model",
             options=["All", *models],
             index=0,
+            key="exp_results_model",
         )
 
     with filter_cols[3]:
@@ -75,6 +78,7 @@ def render_experiment_results(training_results: list[TrainingResult]):  # noqa: 
             "Grid",
             options=["All", *grids],
             index=0,
+            key="exp_results_grid",
         )
 
     # Apply filters

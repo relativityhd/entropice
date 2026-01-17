@@ -23,7 +23,7 @@ def _render_area_map(grid_gdf: gpd.GeoDataFrame):
             key="metric",
         )
     with cols[1]:
-        make_3d_map = cast(bool, st.checkbox("3D Map", value=True, key="area_3d_map"))
+        make_3d_map = cast(bool, st.checkbox("3D Map", value=True))
 
     map_deck = create_grid_areas_map(grid_gdf, metric, make_3d_map)
     st.pydeck_chart(map_deck)

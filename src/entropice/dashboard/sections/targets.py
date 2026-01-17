@@ -170,6 +170,7 @@ def _render_target_map(train_data_dict: dict[TargetDataset, dict[Task, TrainingS
                 "Select Target Dataset",
                 options=sorted(train_data_dict.keys()),
                 index=0,
+                key="target_map_dataset",
             ),
         )
     with cols[1]:
@@ -179,6 +180,7 @@ def _render_target_map(train_data_dict: dict[TargetDataset, dict[Task, TrainingS
                 "Select Task",
                 options=sorted(train_data_dict[selected_target].keys()),
                 index=0,
+                key="target_map_task",
             ),
         )
     with cols[2]:

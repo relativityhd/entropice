@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 import pandas as pd
+import xarray as xr
 from stopuhr import stopwatch
 
 import entropice.spatial.grids
@@ -39,11 +40,19 @@ class MemberStatistics:
     size_bytes: int  # Size of this member's data on disk in bytes
 
     @classmethod
-    def compute(cls, e: DatasetEnsemble) -> dict[L2SourceDataset, "MemberStatistics"]:
+    def compute(
+        cls,
+        e: DatasetEnsemble,
+        member_datasets: dict[L2SourceDataset, xr.Dataset] | None = None,
+    ) -> dict[L2SourceDataset, "MemberStatistics"]:
         """Pre-compute the statistics for a specific dataset member."""
+        member_datasets = member_datasets or {}
         member_stats = {}
         for member in e.members:
-            ds = e.read_member(member, lazy=True)
+            if member in member_datasets:
+                ds = member_datasets[member]
+            else:
+                ds = e.read_member(member, lazy=True)
             size_bytes = ds.nbytes
 
             n_cols_member = len(ds.data_vars)
@@ -113,7 +122,11 @@ class DatasetStatistics:
     target: dict[TargetDataset, dict[Task, TargetStatistics]]  # Statistics per target dataset and Task
 
     @classmethod
-    def from_ensemble(cls, e: DatasetEnsemble) -> "DatasetStatistics":
+    def from_ensemble(
+        cls,
+        e: DatasetEnsemble,
+        member_datasets: dict[L2SourceDataset, xr.Dataset] | None = None,
+    ) -> "DatasetStatistics":
         """Compute dataset statistics from a DatasetEnsemble."""
         grid_gdf = entropice.spatial.grids.open(e.grid, e.level)  # Ensure grid is registered
         total_cells = len(grid_gdf)
@@ -123,7 +136,7 @@ class DatasetStatistics:
                 # darts_mllabels does not support year-based temporal modes
                 continue
             target_statistics[target] = TargetStatistics.compute(e, target=target, total_cells=total_cells)
-        member_statistics = MemberStatistics.compute(e)
+        member_statistics = MemberStatistics.compute(e, member_datasets=member_datasets)
 
         total_features = sum(ms.feature_count for ms in member_statistics.values())
         total_size_bytes = sum(ms.size_bytes for ms in member_statistics.values())

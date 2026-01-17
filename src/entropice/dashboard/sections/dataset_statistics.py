@@ -436,6 +436,42 @@ def _render_aggregation_selection(
     return dimension_filters
 
 
+def render_member_details(member: str, member_stats: MemberStatistics):
+    """Render detailed information for a single member.
+
+    Displays variables and dimensions with styled badges.
+
+    Args:
+        member: Member dataset name
+        member_stats: Statistics for the member
+
+    """
+    st.markdown(f"### {member}")
+
+    # Variables
+    st.markdown("**Variables:**")
+    vars_html = " ".join(
+        [
+            f'<span style="background-color: #e3f2fd; color: #1976d2; padding: 4px 8px; '
+            f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">{v}</span>'
+            for v in member_stats.variable_names
+        ]
+    )
+    st.markdown(vars_html, unsafe_allow_html=True)
+
+    # Dimensions
+    st.markdown("**Dimensions:**")
+    dim_html = " ".join(
+        [
+            f'<span style="background-color: #f3e5f5; color: #7b1fa2; padding: 4px 8px; '
+            f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">'
+            f"{dim_name}: {dim_size:,}</span>"
+            for dim_name, dim_size in member_stats.dimensions.items()
+        ]
+    )
+    st.markdown(dim_html, unsafe_allow_html=True)
+
+
 def render_ensemble_details(
     selected_members: list[L2SourceDataset],
     selected_member_stats: dict[L2SourceDataset, MemberStatistics],
@@ -502,33 +538,9 @@ def render_ensemble_details(
         st.dataframe(details_df, hide_index=True, width="stretch")
 
         # Individual member details
-        for member, member_stats in selected_member_stats.items():
-            st.markdown(f"### {member}")
-
-            # Variables
-            st.markdown("**Variables:**")
-            vars_html = " ".join(
-                [
-                    f'<span style="background-color: #e3f2fd; color: #1976d2; padding: 4px 8px; '
-                    f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">{v}</span>'
-                    for v in member_stats.variable_names
-                ]
-            )
-            st.markdown(vars_html, unsafe_allow_html=True)
-
-            # Dimensions
-            st.markdown("**Dimensions:**")
-            dim_html = " ".join(
-                [
-                    f'<span style="background-color: #f3e5f5; color: #7b1fa2; padding: 4px 8px; '
-                    f'border-radius: 4px; margin: 2px; display: inline-block; font-size: 0.9em;">'
-                    f"{dim_name}: {dim_size:,}</span>"
-                    for dim_name, dim_size in member_stats.dimensions.items()
-                ]
-            )
-            st.markdown(dim_html, unsafe_allow_html=True)
-
-            st.markdown("---")
+        for member, stats in selected_member_stats.items():
+            render_member_details(member, stats)
+            st.divider()
 
 
 def _render_configuration_summary(

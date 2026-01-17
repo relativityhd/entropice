@@ -15,8 +15,9 @@ from shapely.geometry import shape
 import entropice.spatial.grids
 import entropice.utils.paths
 from entropice.dashboard.utils.formatters import TrainingResultDisplayInfo
+from entropice.ml.dataset import DatasetEnsemble, TrainingSet
 from entropice.ml.training import TrainingSettings
-from entropice.utils.types import GridConfig
+from entropice.utils.types import GridConfig, TargetDataset, Task, all_target_datasets, all_tasks
 
 
 def _fix_hex_geometry(geom):
@@ -239,3 +240,13 @@ def load_all_training_results() -> list[TrainingResult]:
     # Sort by creation time (most recent first)
     training_results.sort(key=lambda tr: tr.created_at, reverse=True)
     return training_results
+
+
+def load_training_sets(ensemble: DatasetEnsemble) -> dict[TargetDataset, dict[Task, TrainingSet]]:
+    """Load training sets for all target-task combinations in the ensemble."""
+    train_data_dict: dict[TargetDataset, dict[Task, TrainingSet]] = {}
+    for target in all_target_datasets:
+        train_data_dict[target] = {}
+        for task in all_tasks:
+            train_data_dict[target][task] = ensemble.create_training_set(target=target, task=task)
+    return train_data_dict
