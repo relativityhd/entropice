@@ -431,7 +431,7 @@ def _render_aggregation_selection(
 
         if not submitted:
             st.info("👆 Click 'Apply Aggregation Filters' to update the configuration")
-            st.stop()
+            return dimension_filters
 
     return dimension_filters
 

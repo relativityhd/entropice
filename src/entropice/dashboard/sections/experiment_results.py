@@ -103,64 +103,63 @@ def render_experiment_results(training_results: list[TrainingResult]):  # noqa: 
     )
 
     # Expandable details for each result
-    st.subheader("Individual Experiment Details")
+    with st.expander("Show Individual Experiment Details", expanded=False):
+        for tr in filtered_results:
+            tr_info = tr.display_info
+            display_name = tr_info.get_display_name("model_first")
+            with st.expander(display_name):
+                col1, col2 = st.columns([1, 2])
 
-    for tr in filtered_results:
-        tr_info = tr.display_info
-        display_name = tr_info.get_display_name("model_first")
-        with st.expander(display_name):
-            col1, col2 = st.columns([1, 2])
+                with col1:
+                    grid_config = GridConfig.from_grid_level((tr.settings.grid, tr.settings.level))
+                    st.write(
+                        "**Configuration:**\n"
+                        f"- **Experiment:** {tr.experiment}\n"
+                        f"- **Task:** {tr.settings.task}\n"
+                        f"- **Target:** {tr.settings.target}\n"
+                        f"- **Model:** {tr.settings.model}\n"
+                        f"- **Grid:** {grid_config.display_name}\n"
+                        f"- **Created At:** {tr_info.timestamp.strftime('%Y-%m-%d %H:%M')}\n"
+                        f"- **Temporal Mode:** {tr.settings.temporal_mode}\n"
+                        f"- **Members:** {', '.join(tr.settings.members)}\n"
+                        f"- **CV Splits:** {tr.settings.cv_splits}\n"
+                        f"- **Classes:** {tr.settings.classes}\n"
+                    )
 
-            with col1:
-                grid_config = GridConfig.from_grid_level((tr.settings.grid, tr.settings.level))
-                st.write(
-                    "**Configuration:**\n"
-                    f"- **Experiment:** {tr.experiment}\n"
-                    f"- **Task:** {tr.settings.task}\n"
-                    f"- **Target:** {tr.settings.target}\n"
-                    f"- **Model:** {tr.settings.model}\n"
-                    f"- **Grid:** {grid_config.display_name}\n"
-                    f"- **Created At:** {tr_info.timestamp.strftime('%Y-%m-%d %H:%M')}\n"
-                    f"- **Temporal Mode:** {tr.settings.temporal_mode}\n"
-                    f"- **Members:** {', '.join(tr.settings.members)}\n"
-                    f"- **CV Splits:** {tr.settings.cv_splits}\n"
-                    f"- **Classes:** {tr.settings.classes}\n"
-                )
+                    file_str = "\n**Files:**\n"
+                    for file in tr.files:
+                        if file.name == "search_settings.toml":
+                            file_str += f"- ⚙️ `{file.name}`\n"
+                        elif file.name == "best_estimator_model.pkl":
+                            file_str += f"- 🧮 `{file.name}`\n"
+                        elif file.name == "search_results.parquet":
+                            file_str += f"- 📊 `{file.name}`\n"
+                        elif file.name == "predicted_probabilities.parquet":
+                            file_str += f"- 🎯 `{file.name}`\n"
+                        else:
+                            file_str += f"- 📄 `{file.name}`\n"
+                    st.write(file_str)
+                with col2:
+                    st.write("**CV Score Summary:**")
 
-                file_str = "\n**Files:**\n"
-                for file in tr.files:
-                    if file.name == "search_settings.toml":
-                        file_str += f"- ⚙️ `{file.name}`\n"
-                    elif file.name == "best_estimator_model.pkl":
-                        file_str += f"- 🧮 `{file.name}`\n"
-                    elif file.name == "search_results.parquet":
-                        file_str += f"- 📊 `{file.name}`\n"
-                    elif file.name == "predicted_probabilities.parquet":
-                        file_str += f"- 🎯 `{file.name}`\n"
+                    # Extract all test scores
+                    metric_df = tr.get_metric_dataframe()
+                    if metric_df is not None:
+                        st.dataframe(metric_df, width="stretch", hide_index=True)
                     else:
-                        file_str += f"- 📄 `{file.name}`\n"
-                st.write(file_str)
-            with col2:
-                st.write("**CV Score Summary:**")
+                        st.write("No test scores found in results.")
 
-                # Extract all test scores
-                metric_df = tr.get_metric_dataframe()
-                if metric_df is not None:
-                    st.dataframe(metric_df, width="stretch", hide_index=True)
-                else:
-                    st.write("No test scores found in results.")
+                    # Show parameter space explored
+                    if "initial_K" in tr.results.columns:  # Common parameter
+                        st.write("\n**Parameter Ranges Explored:**")
+                        for param in ["initial_K", "eps_cl", "eps_e"]:
+                            if param in tr.results.columns:
+                                min_val = tr.results[param].min()
+                                max_val = tr.results[param].max()
+                                unique_vals = tr.results[param].nunique()
+                                st.write(f"- **{param}:** {unique_vals} values ({min_val:.2e} to {max_val:.2e})")
 
-                # Show parameter space explored
-                if "initial_K" in tr.results.columns:  # Common parameter
-                    st.write("\n**Parameter Ranges Explored:**")
-                    for param in ["initial_K", "eps_cl", "eps_e"]:
-                        if param in tr.results.columns:
-                            min_val = tr.results[param].min()
-                            max_val = tr.results[param].max()
-                            unique_vals = tr.results[param].nunique()
-                            st.write(f"- **{param}:** {unique_vals} values ({min_val:.2e} to {max_val:.2e})")
-
-                with st.expander("Show CV Results DataFrame"):
+                    st.write("**CV Results DataFrame:**")
                     st.dataframe(tr.results, width="stretch", hide_index=True)
 
-            st.write(f"\n**Path:** `{tr.path}`")
+                st.write(f"\n**Path:** `{tr.path}`")

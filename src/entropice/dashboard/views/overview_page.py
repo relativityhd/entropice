@@ -8,6 +8,7 @@ from entropice.dashboard.sections.experiment_results import (
     render_experiment_results,
     render_training_results_summary,
 )
+from entropice.dashboard.sections.storage_statistics import render_storage_statistics
 from entropice.dashboard.utils.loaders import load_all_training_results
 from entropice.dashboard.utils.stats import DatasetStatistics, load_all_default_dataset_statistics
 
@@ -51,6 +52,11 @@ def render_overview_page():
     inference_sample_df = DatasetStatistics.get_inference_sample_count_df(all_stats)
 
     render_dataset_statistics(all_stats, training_sample_df, feature_breakdown_df, comparison_df, inference_sample_df)
+
+    st.divider()
+
+    # Render storage statistics section
+    render_storage_statistics()
 
     st.balloons()
     stopwatch.summary()

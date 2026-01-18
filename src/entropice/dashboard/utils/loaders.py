@@ -1,6 +1,8 @@
 """Data utilities for Entropice dashboard."""
 
+import json
 import pickle
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -252,3 +254,148 @@ def load_training_sets(ensemble: DatasetEnsemble) -> dict[TargetDataset, dict[Ta
         for task in all_tasks:
             train_data_dict[target][task] = ensemble.create_training_set(target=target, task=task)
     return train_data_dict
+
+
+@dataclass
+class StorageInfo:
+    """Storage information for a directory."""
+
+    name: str
+    size_bytes: int
+    file_count: int
+    display_size: str
+
+
+def _parse_size_to_bytes(size_str: str) -> int:
+    """Convert dust's human-readable size string to bytes.
+
+    Examples: "92K" -> 92*1024, "1.5M" -> 1.5*1024*1024, "928B" -> 928
+    """
+    size_str = size_str.strip().upper()
+    if not size_str:
+        return 0
+
+    # Extract numeric part and unit
+    numeric_part = ""
+    unit = ""
+    for char in size_str:
+        if char.isdigit() or char == ".":
+            numeric_part += char
+        else:
+            unit += char
+
+    try:
+        value = float(numeric_part) if numeric_part else 0
+    except ValueError:
+        return 0
+
+    # Convert based on unit
+    unit = unit.strip()
+    multipliers = {
+        "B": 1,
+        "K": 1024,
+        "M": 1024**2,
+        "G": 1024**3,
+        "T": 1024**4,
+        "P": 1024**5,
+    }
+
+    return int(value * multipliers.get(unit, 1))
+
+
+def _run_dust_command(data_dir: Path, for_files: bool = False) -> dict | None:
+    """Run dust command and return parsed JSON output.
+
+    Args:
+        data_dir: Directory to analyze
+        for_files: If True, count files (-f flag); if False, count disk space
+
+    Returns:
+        Parsed JSON dict or None if command failed
+
+    """
+    cmd = ["dust", "-j", "-d", "1"]
+    if for_files:
+        cmd.append("-f")
+    cmd.append(str(data_dir))
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            return None
+        return json.loads(result.stdout)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError):
+        return None
+
+
+def _build_file_counts_lookup(files_data: dict | None) -> dict[str, int]:
+    """Build lookup dict for file counts from dust JSON output."""
+    file_counts = {}
+    if files_data and "children" in files_data:
+        for child in files_data["children"]:
+            name = Path(child["name"]).name
+            count_str = child.get("size", "0")
+            file_counts[name] = _parse_size_to_bytes(count_str)
+    return file_counts
+
+
+@st.cache_data(ttl=300)  # Cache for 5 minutes
+def load_storage_statistics() -> tuple[list[StorageInfo], int, int]:
+    """Load storage statistics for DATA_DIR subdirectories using dust.
+
+    Returns:
+        Tuple of (subdirectory stats list, total size in bytes, total file count)
+
+    """
+    data_dir = entropice.utils.paths.DATA_DIR
+
+    if not data_dir.exists():
+        return [], 0, 0
+
+    try:
+        # Run dust for disk space and file counts
+        space_data = _run_dust_command(data_dir, for_files=False)
+        files_data = _run_dust_command(data_dir, for_files=True)
+
+        if not space_data:
+            st.warning("Failed to get storage statistics from dust")
+            return [], 0, 0
+
+        # Build lookup dict for file counts
+        file_counts = _build_file_counts_lookup(files_data)
+
+        # Extract subdirectory information from space data
+        storage_infos = []
+        total_size = 0
+        total_files = 0
+
+        if "children" in space_data:
+            for child in space_data["children"]:
+                full_path = child.get("name", "")
+                dir_name = Path(full_path).name
+                size_str = child.get("size", "0")
+                size_bytes = _parse_size_to_bytes(size_str)
+                file_count = file_counts.get(dir_name, 0)
+
+                storage_infos.append(
+                    StorageInfo(
+                        name=dir_name,
+                        size_bytes=size_bytes,
+                        file_count=file_count,
+                        display_size=size_str,
+                    )
+                )
+                total_size += size_bytes
+                total_files += file_count
+
+        # Sort by size descending
+        storage_infos.sort(key=lambda x: x.size_bytes, reverse=True)
+
+        return storage_infos, total_size, total_files
+
+    except FileNotFoundError:
+        st.error("dust command not found. Please install dust: https://github.com/bootandy/dust")
+        return [], 0, 0
+    except Exception as e:
+        st.error(f"Error getting storage statistics: {e}")
+        return [], 0, 0
