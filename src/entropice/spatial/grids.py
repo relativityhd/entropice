@@ -315,6 +315,14 @@ def cli(grid: Grid, level: int):
         print("No valid grid cells found.")
         return
 
+    # Add location to the grid
+    grid_4326_centroids = grid_gdf.to_crs("EPSG:4326").geometry.centroid
+    grid_gdf["lon"] = grid_4326_centroids.x
+    grid_gdf["lat"] = grid_4326_centroids.y
+    grid_centroids = grid_gdf.geometry.centroid
+    grid_gdf["x"] = grid_centroids.x
+    grid_gdf["y"] = grid_centroids.y
+
     grid_file = get_grid_file(grid, level)
     grid_gdf.to_parquet(grid_file)
     print(f"Saved to {grid_file}")

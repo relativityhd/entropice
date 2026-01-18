@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from entropice.utils.types import Grid, Model, Task
+from entropice.utils.types import Grid, Model, TargetDataset, Task
 
 
 @dataclass
@@ -58,6 +58,7 @@ task_display_infos: dict[Task, TaskDisplayInfo] = {
 @dataclass
 class TrainingResultDisplayInfo:
     task: Task
+    target: TargetDataset
     model: Model
     grid: Grid
     level: int
@@ -65,15 +66,16 @@ class TrainingResultDisplayInfo:
 
     def get_display_name(self, format_type: Literal["task_first", "model_first"] = "task_first") -> str:
         task = self.task.capitalize()
+        target = self.target.replace("_", " ").title()
         model = self.model.upper()
         grid = self.grid.capitalize()
         level = self.level
         timestamp = self.timestamp.strftime("%Y-%m-%d %H:%M")
 
         if format_type == "model_first":
-            return f"{model} - {task} - {grid}-{level} ({timestamp})"
+            return f"{model} - {task}@{target} - {grid}-{level} ({timestamp})"
         else:  # task_first
-            return f"{task} - {model} - {grid}-{level} ({timestamp})"
+            return f"{task}@{target} - {model} - {grid}-{level} ({timestamp})"
 
 
 def format_metric_name(metric: str) -> str:

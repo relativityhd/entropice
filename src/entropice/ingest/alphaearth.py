@@ -196,6 +196,60 @@ def combine_to_zarr(grid: Grid, level: int):
     print(f"Saved combined embeddings to {zarr_path}.")
 
 
+def _safe_polyfit(embeddings: xr.Dataset) -> xr.Dataset:
+    batch_size = 1000
+    embedding_trends = []
+    for i in track(list(range(0, embeddings.sizes["cell_ids"], batch_size))):
+        embeddings_islice = embeddings.isel(cell_ids=slice(i, i + batch_size))
+        try:
+            embeddings_trend = embeddings_islice.polyfit(dim="year", deg=1, skipna=True).sel(degree=1, drop=True)
+            embedding_trends.append(embeddings_trend)
+        except Exception as e:
+            print(f"Error processing embeddings {i} to {i + batch_size}: {e}")
+    return xr.concat(embedding_trends, dim="cell_ids")
+
+
+@cli.command
+def compute_synopsis(
+    grid: Grid,
+    level: int,
+):
+    """Create synopsis datasets for spatially aggregated AlphaEarth embeddings.
+
+    Loads spatially aggregated AlphaEarth embeddings and computes mean and trend for each variable.
+    The resulting synopsis datasets are saved to new zarr stores.
+
+    Args:
+        grid (Grid): Grid type.
+        level (int): Grid resolution level.
+
+    """
+    store = get_embeddings_store(grid=grid, level=level)
+    embeddings = xr.open_zarr(store, consolidated=False).compute()
+
+    embeddings_mean = embeddings.mean(dim="year")
+    print(f"{embeddings.sizes=} -> {embeddings.nbytes * 1e-9:.2f} GB")
+
+    if (grid == "hex" and level >= 6) or (grid == "healpix" and level >= 10):
+        # We need to process the trend in chunks, because very large arrays can lead to
+        # numerical issues in the least squares solver used by polyfit.
+        embeddings_trend = _safe_polyfit(embeddings)
+    else:
+        embeddings_trend = embeddings.polyfit(dim="year", deg=1, skipna=True).sel(degree=1, drop=True)
+
+    # Rename all cols from "{var}_polyfit_coefficients" to "{var}_trend"
+    embeddings_trend = embeddings_trend.rename(
+        {var: str(var).replace("_polyfit_coefficients", "_trend") for var in embeddings_trend.data_vars}
+    )
+    embeddings_synopsis = xr.merge([embeddings_mean, embeddings_trend])
+    synopsis_store = get_embeddings_store(grid=grid, level=level, temporal="synopsis")
+    encoding = codecs.from_ds(embeddings_synopsis)
+    for var in embeddings_synopsis.data_vars:
+        encoding[var]["chunks"] = (min(v, 100000) for v in embeddings_synopsis[var].shape)
+    print(f"Saving AlphaEarth embeddings synopsis data to {synopsis_store}.")
+    embeddings_synopsis.to_zarr(synopsis_store, mode="w", encoding=encoding, consolidated=False)
+
+
 def main():  # noqa: D103
     cli()
 

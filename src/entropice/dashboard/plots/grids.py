@@ -25,6 +25,11 @@ def create_grid_areas_map(
         pdk.Deck: A PyDeck map visualization of the specified grid statistic.
 
     """
+    # Subsample if too many cells for performance
+    n_cells = len(grid_gdf)
+    if n_cells > 50000:
+        grid_gdf = grid_gdf.sample(n=50000, random_state=42)
+
     # Create a copy to avoid modifying the original
     gdf = grid_gdf.copy().to_crs("EPSG:4326")
 

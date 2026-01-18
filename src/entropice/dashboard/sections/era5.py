@@ -57,8 +57,8 @@ def _render_climate_variable_map(climate_values: xr.DataArray, grid_gdf: gpd.Geo
 
     # Create map
     n_cells = len(climate_values)
-    if n_cells > 100000:
-        st.info(f"Showing 100,000 / {n_cells:,} cells for performance")
+    if n_cells > 50000:
+        st.info(f"Showing 50,000 / {n_cells:,} cells for performance")
 
     deck = create_climate_map(climate_values, grid_gdf, selected_var, make_3d)
     st.pydeck_chart(deck, use_container_width=True)
@@ -211,9 +211,9 @@ def render_era5_tab(
         climate_values = climate_values.sel(month=selected_month)
     climate_values = climate_values.compute()
 
-    _render_climate_variable_map(climate_values, grid_gdf, selected_var)
-
     if "year" in climate_values.dims:
         st.divider()
 
         _render_climate_temporal_trends(climate_values, selected_var, selected_agg, selected_month)
+
+    _render_climate_variable_map(climate_values, grid_gdf, selected_var)

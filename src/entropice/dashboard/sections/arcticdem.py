@@ -78,8 +78,8 @@ def _render_terrain_map(arcticdem_ds: xr.Dataset, grid_gdf: gpd.GeoDataFrame):
 
     # Check if subsampling will occur
     n_cells = len(terrain_series)
-    if n_cells > 100000:
-        st.info(f"🗺️ **Map subsampled:** Displaying 100,000 randomly selected cells out of {n_cells:,} for performance.")
+    if n_cells > 50000:
+        st.info(f"🗺️ **Map subsampled:** Displaying 50,000 randomly selected cells out of {n_cells:,} for performance.")
 
     # Create map
     map_deck = create_terrain_map(terrain_series, grid_gdf, selected_feature, make_3d_map)

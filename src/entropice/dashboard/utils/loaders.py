@@ -104,6 +104,7 @@ class TrainingResult:
         """Get display information for the training result."""
         return TrainingResultDisplayInfo(
             task=self.settings.task,
+            target=self.settings.target,
             model=self.settings.model,
             grid=self.settings.grid,
             level=self.settings.level,
@@ -198,6 +199,7 @@ class TrainingResult:
             record = {
                 "Experiment": tr.experiment if tr.experiment else "N/A",
                 "Task": info.task,
+                "Target": info.target,
                 "Model": info.model,
                 "Grid": GridConfig.from_grid_level((info.grid, info.level)).display_name,
                 "Created At": info.timestamp.strftime("%Y-%m-%d %H:%M"),
@@ -228,7 +230,7 @@ def load_all_training_results() -> list[TrainingResult]:
                 if not experiment_path.is_dir():
                     continue
                 try:
-                    experiment_name = experiment_path.name
+                    experiment_name = experiment_path.parent.name
                     training_result = TrainingResult.from_path(experiment_path, experiment_name)
                     training_results.append(training_result)
                     is_experiment_dir = True

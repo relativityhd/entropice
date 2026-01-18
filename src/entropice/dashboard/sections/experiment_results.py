@@ -113,29 +113,33 @@ def render_experiment_results(training_results: list[TrainingResult]):  # noqa: 
 
             with col1:
                 grid_config = GridConfig.from_grid_level((tr.settings.grid, tr.settings.level))
-                st.write("**Configuration:**")
-                st.write(f"- **Experiment:** {tr.experiment}")
-                st.write(f"- **Task:** {tr.settings.task}")
-                st.write(f"- **Model:** {tr.settings.model}")
-                st.write(f"- **Grid:** {grid_config.display_name}")
-                st.write(f"- **Created At:** {tr_info.timestamp.strftime('%Y-%m-%d %H:%M')}")
-                st.write(f"- **Temporal Mode:** {tr.settings.temporal_mode}")
-                st.write(f"- **Members:** {', '.join(tr.settings.members)}")
-                st.write(f"- **CV Splits:** {tr.settings.cv_splits}")
-                st.write(f"- **Classes:** {tr.settings.classes}")
+                st.write(
+                    "**Configuration:**\n"
+                    f"- **Experiment:** {tr.experiment}\n"
+                    f"- **Task:** {tr.settings.task}\n"
+                    f"- **Target:** {tr.settings.target}\n"
+                    f"- **Model:** {tr.settings.model}\n"
+                    f"- **Grid:** {grid_config.display_name}\n"
+                    f"- **Created At:** {tr_info.timestamp.strftime('%Y-%m-%d %H:%M')}\n"
+                    f"- **Temporal Mode:** {tr.settings.temporal_mode}\n"
+                    f"- **Members:** {', '.join(tr.settings.members)}\n"
+                    f"- **CV Splits:** {tr.settings.cv_splits}\n"
+                    f"- **Classes:** {tr.settings.classes}\n"
+                )
 
-                st.write("\n**Files:**")
+                file_str = "\n**Files:**\n"
                 for file in tr.files:
                     if file.name == "search_settings.toml":
-                        st.write(f"- ⚙️ `{file.name}`")
+                        file_str += f"- ⚙️ `{file.name}`\n"
                     elif file.name == "best_estimator_model.pkl":
-                        st.write(f"- 🧮 `{file.name}`")
+                        file_str += f"- 🧮 `{file.name}`\n"
                     elif file.name == "search_results.parquet":
-                        st.write(f"- 📊 `{file.name}`")
+                        file_str += f"- 📊 `{file.name}`\n"
                     elif file.name == "predicted_probabilities.parquet":
-                        st.write(f"- 🎯 `{file.name}`")
+                        file_str += f"- 🎯 `{file.name}`\n"
                     else:
-                        st.write(f"- 📄 `{file.name}`")
+                        file_str += f"- 📄 `{file.name}`\n"
+                st.write(file_str)
             with col2:
                 st.write("**CV Score Summary:**")
 

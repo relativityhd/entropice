@@ -32,9 +32,9 @@ def create_climate_map(
     """
     # Subsample if too many cells for performance
     n_cells = len(climate_values["cell_ids"])
-    if n_cells > 100000:
+    if n_cells > 50000:
         rng = np.random.default_rng(42)
-        cell_indices = rng.choice(n_cells, size=100000, replace=False)
+        cell_indices = rng.choice(n_cells, size=50000, replace=False)
         climate_values = climate_values.isel(cell_ids=cell_indices)
     # Create a copy to avoid modifying the original
     gdf = grid_gdf.copy().to_crs("EPSG:4326")

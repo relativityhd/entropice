@@ -35,6 +35,7 @@ from stopuhr import stopwatch
 
 import entropice.spatial.grids
 import entropice.utils.paths
+from entropice.ingest.era5 import unstack_era5_time
 from entropice.utils.types import Grid, L2SourceDataset, TargetDataset, Task, TemporalMode
 
 traceback.install()
@@ -43,31 +44,6 @@ pretty.install()
 set_config(array_api_dispatch=True)
 
 sns.set_theme("talk", "whitegrid")
-
-
-def _unstack_era5_time(era5: xr.Dataset, aggregation: Literal["yearly", "seasonal", "shoulder"]) -> xr.Dataset:
-    # In the yearly case, no unstacking is necessary, we can just rename the time dimension to year and change the coord
-    if aggregation == "yearly":
-        era5 = era5.rename({"time": "year"})
-        era5.coords["year"] = era5["year"].dt.year
-        return era5
-
-    # Make the time index a MultiIndex of year and month
-    era5.coords["year"] = era5.time.dt.year
-    era5.coords["month"] = era5.time.dt.month
-    era5["time"] = pd.MultiIndex.from_arrays(
-        [
-            era5.time.dt.year.values,  # noqa: PD011
-            era5.time.dt.month.values,  # noqa: PD011
-        ],
-        names=("year", "month"),
-    )
-    era5 = era5.unstack("time")  # noqa: PD010
-    seasons = {10: "winter", 4: "summer"}
-    shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
-    month_map = seasons if aggregation == "seasonal" else shoulder_seasons
-    era5.coords["month"] = era5["month"].to_series().map(month_map)
-    return era5
 
 
 def _collapse_to_dataframe(ds: xr.Dataset | xr.DataArray) -> pd.DataFrame:
@@ -255,7 +231,7 @@ class TrainingSet:
             pd.DataFrame: The training DataFrame.
 
         """
-        dataset = self.targets[["y"]].join(self.features)
+        dataset = self.targets[["y"]].rename(columns={"y": "label"}).join(self.features)
         if split is not None:
             dataset = dataset[self.split == split]
         assert len(dataset) > 0, "No valid samples found after joining features and targets."
@@ -330,14 +306,18 @@ class DatasetEnsemble:
     @cache
     def read_grid(self) -> gpd.GeoDataFrame:
         """Load the grid dataframe and enrich it with lat-lon information."""
-        grid_gdf = entropice.spatial.grids.open(grid=self.grid, level=self.level)
-
-        # Add the lat / lon of the cell centers
+        columns_to_load = ["cell_id", "geometry", "cell_area", "land_area", "water_area", "land_ratio"]
+        # The name add_lonlat has legacy reasons and should be add_location
+        # If add_location is true, keep the x and y
+        # For future reworks: "lat" and "lon" are also available columns
         if self.add_lonlat:
-            grid_gdf["lon"] = grid_gdf.geometry.centroid.x
-            grid_gdf["lat"] = grid_gdf.geometry.centroid.y
+            columns_to_load.extend(["x", "y"])
 
-        # Convert hex cell_id to int
+        # Reading the data takes for the largest grids ~1.7s
+        gridfile = entropice.utils.paths.get_grid_file(self.grid, self.level)
+        grid_gdf = gpd.read_parquet(gridfile, columns=columns_to_load)
+
+        # Convert hex cell_id to int (for the largest grids ~0.4s)
         if self.grid == "hex":
             grid_gdf["cell_id"] = grid_gdf["cell_id"].apply(lambda x: int(x, 16)).astype(np.uint64)
 
@@ -410,6 +390,8 @@ class DatasetEnsemble:
                 raise NotImplementedError(f"Task {task} not supported.")
         cell_ids = targets["cell_ids"].to_series()
         geometries = self.geometries.loc[cell_ids]
+        # ! Warning: For some stupid unknown reason, it is not possible to enforce the uint64 dtype on the index
+        # This will result in joining issues later on if the dtypes do not match!
         return gpd.GeoDataFrame(
             {
                 "cell_id": cell_ids,
@@ -437,10 +419,14 @@ class DatasetEnsemble:
         """
         match member:
             case "AlphaEarth":
-                store = entropice.utils.paths.get_embeddings_store(grid=self.grid, level=self.level)
+                store = entropice.utils.paths.get_embeddings_store(
+                    grid=self.grid, level=self.level, temporal=self.temporal_mode
+                )
             case "ERA5-yearly" | "ERA5-seasonal" | "ERA5-shoulder":
                 era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-                store = entropice.utils.paths.get_era5_stores(era5_agg, grid=self.grid, level=self.level)
+                store = entropice.utils.paths.get_era5_stores(
+                    era5_agg, grid=self.grid, level=self.level, temporal=self.temporal_mode
+                )
             case "ArcticDEM":
                 store = entropice.utils.paths.get_arcticdem_stores(grid=self.grid, level=self.level)
             case _:
@@ -458,32 +444,18 @@ class DatasetEnsemble:
         # Only load target cell ids
         if cell_ids is None:
             cell_ids = self.cell_ids
-        intersecting_cell_ids = set(ds["cell_ids"].values).intersection(set(cell_ids.to_numpy()))
-        ds = ds.sel(cell_ids=list(intersecting_cell_ids))
+        is_intersecting_cell_ids = np.isin(ds["cell_ids"].values, cell_ids.to_numpy(), assume_unique=True)
+        if not is_intersecting_cell_ids.all():
+            ds = ds[{"cell_ids": is_intersecting_cell_ids}]
 
-        # Unstack era5 data if needed
-        if member.startswith("ERA5"):
+        # Unstack era5 data if needed (already done for synopsis mode)
+        if member.startswith("ERA5") and self.temporal_mode != "synopsis":
             era5_agg: Literal["yearly", "seasonal", "shoulder"] = member.split("-")[1]  # ty:ignore[invalid-assignment]
-            ds = _unstack_era5_time(ds, era5_agg)
+            ds = unstack_era5_time(ds, era5_agg)
 
         # Apply the temporal mode
-        match (member.split("-"), self.temporal_mode):
-            case (["ArcticDEM"], _):
-                pass  # No temporal dimension
-            case (_, "feature"):
-                pass
-            case (["ERA5", _] | ["AlphaEarth"], "synopsis"):
-                ds_mean = ds.mean(dim="year")
-                ds_trend = ds.polyfit(dim="year", deg=1).sel(degree=1, drop=True)
-                # Rename all cols from "{var}_polyfit_coefficients" to "{var}_trend"
-                ds_trend = ds_trend.rename(
-                    {var: str(var).replace("_polyfit_coefficients", "_trend") for var in ds_trend.data_vars}
-                )
-                ds = xr.merge([ds_mean, ds_trend])
-            case (_, int() as year):
-                ds = ds.sel(year=year, drop=True)
-            case _:
-                raise NotImplementedError(f"Temporal mode {self.temporal_mode} not implemented for member {member}.")
+        if isinstance(self.temporal_mode, int):
+            ds = ds.sel(year=self.temporal_mode, drop=True)
 
         # Actually read data into memory
         if not lazy:

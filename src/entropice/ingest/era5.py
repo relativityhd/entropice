@@ -775,6 +775,10 @@ def spatial_agg(
             pxbuffer=10,
         )
 
+        # These are artifacts from previous processing steps, drop them
+        if "latitude" in aggregated.coords and "longitude" in aggregated.coords:
+            aggregated = aggregated.drop_vars(["latitude", "longitude"])
+
         aggregated = aggregated.chunk(
             {
                 "cell_ids": min(len(aggregated.cell_ids), 10000),
@@ -788,6 +792,84 @@ def spatial_agg(
 
     print("### Stopwatch Summary ###")
     stopwatch.summary()
+
+
+# ===========================
+# === Spatial Aggregation ===
+# ===========================
+
+
+def unstack_era5_time(era5: xr.Dataset, aggregation: Literal["yearly", "seasonal", "shoulder"]) -> xr.Dataset:
+    """Unstacks the time dimension of an ERA5 dataset into year and month/season dimensions.
+
+    Args:
+        era5 (xr.Dataset): The ERA5 dataset with a time dimension to be unstack
+        aggregation (Literal["yearly", "seasonal", "shoulder"]): The type of aggregation to perform.
+            - "yearly": No unstacking, just renames time to year.
+            - "seasonal": Unstacks into year and season (winter/summer).
+            - "shoulder": Unstacks into year and shoulder season (OND, JFM, AMJ, JAS).
+
+    """
+    # In the yearly case, no unstacking is necessary, we can just rename the time dimension to year and change the coord
+    if aggregation == "yearly":
+        era5 = era5.rename({"time": "year"})
+        era5.coords["year"] = era5["year"].dt.year
+        return era5
+
+    # Make the time index a MultiIndex of year and month
+    era5.coords["year"] = era5.time.dt.year
+    era5.coords["month"] = era5.time.dt.month
+    era5["time"] = pd.MultiIndex.from_arrays(
+        [
+            era5.time.dt.year.values,  # noqa: PD011
+            era5.time.dt.month.values,  # noqa: PD011
+        ],
+        names=("year", "month"),
+    )
+    era5 = era5.unstack("time")  # noqa: PD010
+    seasons = {10: "winter", 4: "summer"}
+    shoulder_seasons = {10: "OND", 1: "JFM", 4: "AMJ", 7: "JAS"}
+    month_map = seasons if aggregation == "seasonal" else shoulder_seasons
+    era5.coords["month"] = era5["month"].to_series().map(month_map)
+    return era5
+
+
+@cli.command
+def compute_synopsis(
+    grid: Grid,
+    level: int,
+):
+    """Create synopsis datasets for spatially aggregated ERA5 data.
+
+    Loads spatially aggregated ERA5 data and computes mean and trend for each variable.
+    The resulting synopsis datasets are saved to new zarr stores.
+
+    Args:
+        grid (Grid): Grid type.
+        level (int): Grid resolution level.
+
+    """
+    for agg in ("yearly", "seasonal", "shoulder"):
+        store = get_era5_stores(agg, grid=grid, level=level)
+        era5 = xr.open_zarr(store, consolidated=False).compute()
+
+        # For the trend calculation it is necessary to unstack the time dimension
+        era5 = unstack_era5_time(era5, agg)
+
+        era5_mean = era5.mean(dim="year")
+        era5_trend = era5.polyfit(dim="year", deg=1).sel(degree=1, drop=True)
+        # Rename all cols from "{var}_polyfit_coefficients" to "{var}_trend"
+        era5_trend = era5_trend.rename(
+            {var: str(var).replace("_polyfit_coefficients", "_trend") for var in era5_trend.data_vars}
+        )
+        era5_synopsis = xr.merge([era5_mean, era5_trend])
+        synopsis_store = get_era5_stores(agg, grid=grid, level=level, temporal="synopsis")
+        encoding = codecs.from_ds(era5_synopsis)
+        for var in era5_synopsis.data_vars:
+            encoding[var]["chunks"] = tuple(era5_synopsis[var].shape)
+
+        print(f"Saving ERA5 {agg} synopsis data to {synopsis_store}.")
+        era5_synopsis.to_zarr(synopsis_store, mode="w", encoding=encoding, consolidated=False)
 
 
 if __name__ == "__main__":

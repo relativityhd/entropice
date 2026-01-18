@@ -42,6 +42,9 @@ def predict_proba(
 
     grid_gdf = e.read_grid()
     for batch in e.create_inference_df(batch_size=batch_size):
+        # Filter rows containing NaN values
+        batch = batch.dropna(axis=0, how="any")
+
         # Skip empty batches (all rows had NaN values)
         if len(batch) == 0:
             continue

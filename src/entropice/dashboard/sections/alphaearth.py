@@ -78,8 +78,8 @@ def _render_embedding_map(embedding_values: xr.DataArray, grid_gdf: gpd.GeoDataF
 
     # Check if subsampling will occur
     n_cells = len(embedding_values["cell_ids"])
-    if n_cells > 100000:
-        st.info(f"🗺️ **Map subsampled:** Displaying 100,000 randomly selected cells out of {n_cells:,} for performance.")
+    if n_cells > 50000:
+        st.info(f"🗺️ **Map subsampled:** Displaying 50,000 randomly selected cells out of {n_cells:,} for performance.")
 
     map_deck = create_embedding_map(
         embedding_values=embedding_values,

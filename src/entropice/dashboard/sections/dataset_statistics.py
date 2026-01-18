@@ -702,6 +702,26 @@ def render_configuration_explorer_tab(all_stats: DatasetStatsCache):
                 m: stats.members[m] for m in selected_members if m in stats.members
             }
 
+        # Write a possible training command
+        cmd = (
+            f"pixi run train --grid {selected_grid_config.grid} --level {selected_grid_config.level} "
+            f"--temporal-mode {selected_temporal_mode} --target {selected_target} --task {selected_task}"
+        )
+        if set(selected_members) != set(available_members):
+            for member in selected_members:
+                cmd += f" --member {member}"
+        if dimension_filters:
+            for member, dims in dimension_filters.items():
+                for dim_name, dim_values in dims.items():
+                    dim_filter_str = ",".join(str(v) for v in dim_values)
+                    cmd += f" --dimension-filters.{member}.{dim_name}={dim_filter_str}"
+            # dim_filters_str = json.dumps(dimension_filters)
+            # cmd += f" --dimension-filters '{dim_filters_str}'"
+
+        st.markdown("#### Equivalent Training Command")
+        st.code(cmd, language="bash")
+        st.code(cmd.replace("train", "autogluon"), language="bash")
+
         # Render configuration summary and statistics
         _render_configuration_summary(
             selected_members=selected_members,

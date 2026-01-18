@@ -1,13 +1,10 @@
-# ruff: noqa: N803, N806
 """Training with AutoGluon TabularPredictor for automated ML."""
 
-import json
 import pickle
 from dataclasses import asdict, dataclass
 
 import cyclopts
 import pandas as pd
-import shap
 import toml
 from autogluon.tabular import TabularDataset, TabularPredictor
 from rich import pretty, traceback
@@ -15,7 +12,6 @@ from sklearn import set_config
 from stopuhr import stopwatch
 
 from entropice.ml.dataset import DatasetEnsemble
-from entropice.ml.inference import predict_proba
 from entropice.utils.paths import get_autogluon_results_dir
 from entropice.utils.types import TargetDataset, Task
 
@@ -76,12 +72,14 @@ def _determine_problem_type_and_metric(task: Task) -> tuple[str, str]:
 def autogluon_train(
     dataset_ensemble: DatasetEnsemble,
     settings: AutoGluonSettings = AutoGluonSettings(),
+    experiment: str | None = None,
 ):
     """Train models using AutoGluon TabularPredictor.
 
     Args:
         dataset_ensemble: Dataset ensemble configuration
         settings: AutoGluon training settings
+        experiment: Optional experiment name for organizing results
 
     """
     training_data = dataset_ensemble.create_training_set(task=settings.task, target=settings.target)
@@ -104,6 +102,7 @@ def autogluon_train(
 
     # Create results directory
     results_dir = get_autogluon_results_dir(
+        experiment=experiment,
         grid=dataset_ensemble.grid,
         level=dataset_ensemble.level,
         task=settings.task,
@@ -165,64 +164,6 @@ def autogluon_train(
         except Exception as e:
             print(f"⚠️  Could not compute feature importance: {e}")
 
-    # Compute SHAP values for the best model
-    print("\n🎨 Computing SHAP values...")
-    with stopwatch("SHAP computation"):
-        try:
-            # Use a subset of test data for SHAP (can be slow)
-            shap_sample_size = min(500, len(test_data))
-            test_sample = test_data.sample(n=shap_sample_size, random_state=42)
-
-            # Get the best model name
-            best_model = predictor.model_best
-
-            # Get predictions function for SHAP
-            def predict_fn(X):
-                """Prediction function for SHAP."""
-                df = pd.DataFrame(X, columns=training_data.feature_names)
-                if problem_type == "binary":
-                    # For binary, return probability of positive class
-                    proba = predictor.predict_proba(df, model=best_model)
-                    return proba.iloc[:, 1].to_numpy()  # ty:ignore[possibly-missing-attribute, invalid-argument-type]
-                elif problem_type == "multiclass":
-                    # For multiclass, return all class probabilities
-                    return predictor.predict_proba(df, model=best_model).to_numpy()  # ty:ignore[possibly-missing-attribute]
-                else:
-                    # For regression
-                    return predictor.predict(df, model=best_model).to_numpy()  # ty:ignore[possibly-missing-attribute]
-
-            # Create SHAP explainer
-            # Use a background sample (smaller is faster)
-            background_size = min(100, len(train_data))
-            background = train_data.drop(columns=["label"]).sample(n=background_size, random_state=42).to_numpy()
-
-            explainer = shap.KernelExplainer(predict_fn, background)
-
-            # Compute SHAP values
-            test_sample_X = test_sample.drop(columns=["label"]).to_numpy()
-            shap_values = explainer.shap_values(test_sample_X)
-
-            # Save SHAP values
-            shap_file = results_dir / "shap_values.pkl"
-            print(f"💾 Saving SHAP values to {shap_file}")
-            with open(shap_file, "wb") as f:
-                pickle.dump(
-                    {
-                        "shap_values": shap_values,
-                        "base_values": explainer.expected_value,
-                        "data": test_sample_X,
-                        "feature_names": training_data.feature_names,
-                    },
-                    f,
-                    protocol=pickle.HIGHEST_PROTOCOL,
-                )
-
-        except Exception as e:
-            print(f"⚠️  Could not compute SHAP values: {e}")
-            import traceback as tb
-
-            tb.print_exc()
-
     # Save training settings
     print("\n💾 Saving training settings...")
     combined_settings = AutoGluonTrainingSettings(
@@ -236,22 +177,15 @@ def autogluon_train(
         toml.dump({"settings": asdict(combined_settings)}, f)
 
     # Save test metrics
-    test_metrics_file = results_dir / "test_metrics.json"
+    test_metrics_file = results_dir / "test_metrics.pickle"
     print(f"💾 Saving test metrics to {test_metrics_file}")
-    with open(test_metrics_file, "w") as f:
-        json.dump(test_score, f, indent=2)
+    with open(test_metrics_file, "wb") as f:
+        pickle.dump(test_score, f, protocol=pickle.HIGHEST_PROTOCOL)
 
-    # Generate predictions for all cells
-    print("\n🗺️  Generating predictions for all cells...")
-    with stopwatch("Prediction"):
-        preds = predict_proba(dataset_ensemble, model=predictor, device="cpu")
-        if training_data.targets["y"].dtype == "category":
-            preds["predicted"] = preds["predicted"].astype("category")
-            preds["predicted"].cat.categories = training_data.targets["y"].cat.categories
-        # Save predictions
-        preds_file = results_dir / "predicted_probabilities.parquet"
-        print(f"💾 Saving predictions to {preds_file}")
-        preds.to_parquet(preds_file)
+    # Save the predictor
+    predictor_file = results_dir / "tabular_predictor.pkl"
+    print(f"💾 Saving TabularPredictor to {predictor_file}")
+    predictor.save()
 
     # Print summary
     print("\n" + "=" * 80)

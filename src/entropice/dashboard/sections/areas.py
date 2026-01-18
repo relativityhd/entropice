@@ -23,6 +23,11 @@ def _render_area_map(grid_gdf: gpd.GeoDataFrame):
 
     make_3d_map = cast(bool, st.toggle("3D Map", value=True, key="area_map_3d"))
 
+    # Check if subsampling will occur
+    n_cells = len(grid_gdf)
+    if n_cells > 50000:
+        st.info(f"🗺️ **Map subsampled:** Displaying 50,000 randomly selected cells out of {n_cells:,} for performance.")
+
     map_deck = create_grid_areas_map(grid_gdf, metric, make_3d_map)
     st.pydeck_chart(map_deck)
 

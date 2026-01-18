@@ -29,9 +29,9 @@ def create_embedding_map(
     """
     # Subsample if too many cells for performance
     n_cells = len(embedding_values["cell_ids"])
-    if n_cells > 100000:
+    if n_cells > 50000:
         rng = np.random.default_rng(42)  # Fixed seed for reproducibility
-        cell_indices = rng.choice(n_cells, size=100000, replace=False)
+        cell_indices = rng.choice(n_cells, size=50000, replace=False)
         embedding_values = embedding_values.isel(cell_ids=cell_indices)
 
     # Create a copy to avoid modifying the original

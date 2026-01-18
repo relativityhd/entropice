@@ -33,9 +33,9 @@ def create_terrain_map(
     """
     # Subsample if too many cells for performance
     n_cells = len(terrain_values)
-    if n_cells > 100000:
+    if n_cells > 50000:
         rng = np.random.default_rng(42)
-        cell_indices = rng.choice(n_cells, size=100000, replace=False)
+        cell_indices = rng.choice(n_cells, size=50000, replace=False)
         terrain_values = terrain_values.iloc[cell_indices]
 
     # Create a copy to avoid modifying the original
@@ -159,9 +159,9 @@ def create_terrain_distribution_plot(arcticdem_ds: xr.Dataset, features: list[st
     """
     # Subsample if too many cells for performance
     n_cells = len(arcticdem_ds.cell_ids)
-    if n_cells > 10000:
+    if n_cells > 50000:
         rng = np.random.default_rng(42)
-        cell_indices = rng.choice(n_cells, size=10000, replace=False)
+        cell_indices = rng.choice(n_cells, size=50000, replace=False)
         arcticdem_ds = arcticdem_ds.isel(cell_ids=cell_indices)
 
     # Determine aggregation types available

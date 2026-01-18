@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from entropice.utils.types import Grid, Task
+from entropice.utils.types import Grid, Task, TemporalMode
 
 DATA_DIR = (
     Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None) or "data").resolve() / "entropice"
@@ -79,8 +79,10 @@ def get_annual_embeddings_file(grid: Grid, level: int, year: int) -> Path:
     return embfile
 
 
-def get_embeddings_store(grid: Grid, level: int) -> Path:
+def get_embeddings_store(grid: Grid, level: int, temporal: TemporalMode | None = None) -> Path:
     gridname = _get_gridname(grid, level)
+    if temporal == "synopsis":
+        gridname += "_synopsis"
     embstore = EMBEDDINGS_DIR / f"{gridname}_embeddings.zarr"
     return embstore
 
@@ -89,11 +91,11 @@ def get_era5_stores(
     agg: Literal["daily", "monthly", "summer", "winter", "yearly", "seasonal", "shoulder"] = "daily",
     grid: Grid | None = None,
     level: int | None = None,
-    temporal: Literal["synopsis"] | None = None,
+    temporal: TemporalMode | None = None,
 ) -> Path:
     pdir = ERA5_DIR
-    if temporal is not None:
-        agg += f"_{temporal}"  # ty:ignore[invalid-assignment]
+    if temporal == "synopsis":
+        agg += "_synopsis"  # ty:ignore[invalid-assignment]
     fname = f"{agg}_climate.zarr"
 
     if grid is None or level is None:
@@ -165,12 +167,18 @@ def get_cv_results_dir(
 
 
 def get_autogluon_results_dir(
+    experiment: str | None,
     grid: Grid,
     level: int,
     task: Task,
 ) -> Path:
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    results_dir = RESULTS_DIR / f"{gridname}_autogluon_{now}_{task}"
+    if experiment is not None:
+        experiment_dir = RESULTS_DIR / experiment
+        experiment_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        experiment_dir = RESULTS_DIR
+    results_dir = experiment_dir / f"{gridname}_autogluon_{now}_{task}"
     results_dir.mkdir(parents=True, exist_ok=True)
     return results_dir
