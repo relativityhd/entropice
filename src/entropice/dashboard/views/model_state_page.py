@@ -369,6 +369,7 @@ def render_xgboost_model_state(model_state: xr.Dataset, selected_result: Trainin
         options=["gain", "weight", "cover", "total_gain", "total_cover"],
         index=0,
         help="Choose which importance metric to visualize",
+        key="model_state_importance_type",
     )
 
     # Top N slider

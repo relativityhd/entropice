@@ -44,8 +44,8 @@ class AutoGluonSettings:
 class AutoGluonTrainingSettings(DatasetEnsemble, AutoGluonSettings):
     """Combined settings for AutoGluon training."""
 
-    classes: list[str] | None
-    problem_type: str
+    classes: list[str] | None = None
+    problem_type: str = "binary"
 
 
 def _determine_problem_type_and_metric(task: Task) -> tuple[str, str]:
@@ -177,6 +177,8 @@ def autogluon_train(
         toml.dump({"settings": asdict(combined_settings)}, f)
 
     # Save test metrics
+    # We need to use pickle here, because the confusion matrix is stored as a dataframe
+    # This only matters for classification tasks
     test_metrics_file = results_dir / "test_metrics.pickle"
     print(f"💾 Saving test metrics to {test_metrics_file}")
     with open(test_metrics_file, "wb") as f:

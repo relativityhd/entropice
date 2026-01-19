@@ -17,6 +17,7 @@ from shapely.geometry import shape
 import entropice.spatial.grids
 import entropice.utils.paths
 from entropice.dashboard.utils.formatters import TrainingResultDisplayInfo
+from entropice.ml.autogluon_training import AutoGluonTrainingSettings
 from entropice.ml.dataset import DatasetEnsemble, TrainingSet
 from entropice.ml.training import TrainingSettings
 from entropice.utils.types import GridConfig, TargetDataset, Task, all_target_datasets, all_tasks
@@ -215,13 +216,17 @@ class TrainingResult:
         return pd.DataFrame.from_records(records)
 
 
-@st.cache_data
+@st.cache_data(ttl=300)  # Cache for 5 minutes
 def load_all_training_results() -> list[TrainingResult]:
     """Load all training results from the results directory."""
     results_dir = entropice.utils.paths.RESULTS_DIR
     training_results: list[TrainingResult] = []
+    incomplete_results: list[tuple[Path, Exception]] = []
     for result_path in results_dir.iterdir():
         if not result_path.is_dir():
+            continue
+        # Skip AutoGluon results directory
+        if "autogluon" in result_path.name.lower():
             continue
         try:
             training_result = TrainingResult.from_path(result_path)
@@ -237,10 +242,159 @@ def load_all_training_results() -> list[TrainingResult]:
                     training_results.append(training_result)
                     is_experiment_dir = True
                 except FileNotFoundError as e2:
-                    st.warning(f"Skipping incomplete training result: {e2}")
+                    incomplete_results.append((experiment_path, e2))
             if not is_experiment_dir:
-                st.warning(f"Skipping incomplete training result: {e}")
+                incomplete_results.append((result_path, e))
 
+    if len(incomplete_results) > 0:
+        st.warning(
+            f"Found {len(incomplete_results)} incomplete training results that were skipped:\n - "
+            + "\n - ".join(f"{p}: {e}" for p, e in incomplete_results)
+        )
+    # Sort by creation time (most recent first)
+    training_results.sort(key=lambda tr: tr.created_at, reverse=True)
+    return training_results
+
+
+@dataclass
+class AutogluonTrainingResult:
+    """Wrapper for training result data and metadata."""
+
+    path: Path
+    experiment: str
+    settings: AutoGluonTrainingSettings
+    test_metrics: dict[str, float | dict | pd.DataFrame]
+    leaderboard: pd.DataFrame
+    feature_importance: pd.DataFrame | None
+    created_at: float
+    files: list[Path]
+
+    @classmethod
+    def from_path(cls, result_path: Path, experiment_name: str | None = None) -> "AutogluonTrainingResult":
+        """Load an AutogluonTrainingResult from a given result directory path."""
+        settings_file = result_path / "training_settings.toml"
+        metrics_file = result_path / "test_metrics.pickle"
+        leaderboard_file = result_path / "leaderboard.parquet"
+        feature_importance_file = result_path / "feature_importance.parquet"
+        all_files = list(result_path.iterdir())
+        if not settings_file.exists():
+            raise FileNotFoundError(f"Missing settings file in {result_path}")
+        if not metrics_file.exists():
+            raise FileNotFoundError(f"Missing metrics file in {result_path}")
+        if not leaderboard_file.exists():
+            raise FileNotFoundError(f"Missing leaderboard file in {result_path}")
+
+        created_at = result_path.stat().st_ctime
+        settings_dict = toml.load(settings_file)["settings"]
+        settings = AutoGluonTrainingSettings(**settings_dict)
+        with open(metrics_file, "rb") as f:
+            metrics = pickle.load(f)
+        leaderboard = pd.read_parquet(leaderboard_file)
+
+        if feature_importance_file.exists():
+            feature_importance = pd.read_parquet(feature_importance_file)
+        else:
+            feature_importance = None
+
+        return cls(
+            path=result_path,
+            experiment=experiment_name or "N/A",
+            settings=settings,
+            test_metrics=metrics,
+            leaderboard=leaderboard,
+            feature_importance=feature_importance,
+            created_at=created_at,
+            files=all_files,
+        )
+
+    @property
+    def test_confusion_matrix(self) -> pd.DataFrame | None:
+        """Get the test confusion matrix."""
+        if "confusion_matrix" not in self.test_metrics:
+            return None
+        assert isinstance(self.test_metrics["confusion_matrix"], pd.DataFrame)
+        return self.test_metrics["confusion_matrix"]
+
+    @property
+    def display_info(self) -> TrainingResultDisplayInfo:
+        """Get display information for the training result."""
+        return TrainingResultDisplayInfo(
+            task=self.settings.task,
+            target=self.settings.target,
+            model="autogluon",
+            grid=self.settings.grid,
+            level=self.settings.level,
+            timestamp=datetime.fromtimestamp(self.created_at),
+        )
+
+    def _get_best_metric_name(self) -> str:
+        """Get the primary metric name for a given task."""
+        match self.settings.task:
+            case "binary":
+                return "f1"
+            case "count_regimes" | "density_regimes":
+                return "f1_weighted"
+            case _:  # regression tasks
+                return "root_mean_squared_error"
+
+    @staticmethod
+    def to_dataframe(training_results: list["AutogluonTrainingResult"]) -> pd.DataFrame:
+        """Convert a list of AutogluonTrainingResult objects to a DataFrame for display."""
+        records = []
+        for tr in training_results:
+            info = tr.display_info
+            best_metric_name = tr._get_best_metric_name()
+
+            record = {
+                "Experiment": tr.experiment if tr.experiment else "N/A",
+                "Task": info.task,
+                "Target": info.target,
+                "Model": info.model,
+                "Grid": GridConfig.from_grid_level((info.grid, info.level)).display_name,
+                "Created At": info.timestamp.strftime("%Y-%m-%d %H:%M"),
+                "Score-Metric": best_metric_name.title(),
+                "Best Models Score (Test-Set)": tr.test_metrics.get(best_metric_name),
+                "Path": str(tr.path.name),
+            }
+            records.append(record)
+        return pd.DataFrame.from_records(records)
+
+
+@st.cache_data(ttl=300)  # Cache for 5 minutes
+def load_all_autogluon_training_results() -> list[AutogluonTrainingResult]:
+    """Load all training results from the results directory."""
+    results_dir = entropice.utils.paths.RESULTS_DIR
+    training_results: list[AutogluonTrainingResult] = []
+    incomplete_results: list[tuple[Path, Exception]] = []
+    for result_path in results_dir.iterdir():
+        if not result_path.is_dir():
+            continue
+        # Skip AutoGluon results directory
+        if "autogluon" not in result_path.name.lower():
+            continue
+        try:
+            training_result = AutogluonTrainingResult.from_path(result_path)
+            training_results.append(training_result)
+        except FileNotFoundError as e:
+            is_experiment_dir = False
+            for experiment_path in result_path.iterdir():
+                if not experiment_path.is_dir():
+                    continue
+                try:
+                    experiment_name = experiment_path.parent.name
+                    training_result = AutogluonTrainingResult.from_path(experiment_path, experiment_name)
+                    training_results.append(training_result)
+                    is_experiment_dir = True
+                except FileNotFoundError as e2:
+                    incomplete_results.append((experiment_path, e2))
+            if not is_experiment_dir:
+                incomplete_results.append((result_path, e))
+
+    if len(incomplete_results) > 0:
+        st.warning(
+            f"Found {len(incomplete_results)} incomplete autogluon training results that were skipped:\n - "
+            + "\n - ".join(f"{p}: {e}" for p, e in incomplete_results)
+        )
     # Sort by creation time (most recent first)
     training_results.sort(key=lambda tr: tr.created_at, reverse=True)
     return training_results

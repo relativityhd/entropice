@@ -59,7 +59,7 @@ task_display_infos: dict[Task, TaskDisplayInfo] = {
 class TrainingResultDisplayInfo:
     task: Task
     target: TargetDataset
-    model: Model
+    model: Model | Literal["autogluon"]
     grid: Grid
     level: int
     timestamp: datetime
