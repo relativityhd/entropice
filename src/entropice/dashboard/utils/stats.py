@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 import pandas as pd
+import streamlit as st
 import xarray as xr
 from stopuhr import stopwatch
 
@@ -265,7 +266,7 @@ class DatasetStatistics:
         )
 
 
-# @st.cache_data  # ty:ignore[invalid-argument-type]
+@st.cache_data  # ty:ignore[invalid-argument-type]
 def load_all_default_dataset_statistics() -> dict[GridLevel, dict[TemporalMode, DatasetStatistics]]:
     """Precompute dataset statistics for all grid-level combinations and temporal modes."""
     cache_file = entropice.utils.paths.get_dataset_stats_cache()
@@ -309,6 +310,8 @@ def load_all_default_dataset_statistics() -> dict[GridLevel, dict[TemporalMode, 
 
 @dataclass(frozen=True)
 class TrainingDatasetStatistics:
+    """Statistics about the training dataset used for a specific training run."""
+
     n_samples: int  # Total number of samples in the dataset
     n_features: int  # Number of features
     feature_names: list[str]  # Names of all features
@@ -341,6 +344,7 @@ class TrainingDatasetStatistics:
         task: Task,
         target: TargetDataset,
     ) -> "TrainingDatasetStatistics":
+        """Compute training dataset statistics from a DatasetEnsemble and training settings."""
         training_dataset = ensemble.create_training_set(task=task, target=target)
 
         # Sample counts
@@ -423,6 +427,8 @@ class TrainingDatasetStatistics:
 
 @dataclass(frozen=True)
 class CVMetricStatistics:
+    """Cross-validation statistics for a specific metric."""
+
     best_score: float
     mean_score: float
     std_score: float
@@ -461,6 +467,8 @@ class CVMetricStatistics:
 
 @dataclass(frozen=True)
 class ParameterSpaceSummary:
+    """Summary statistics for a hyperparameter in the search space."""
+
     parameter: str
     type: Literal["Numeric", "Categorical"]
     min: float | None
@@ -470,6 +478,7 @@ class ParameterSpaceSummary:
 
     @classmethod
     def compute(cls, result: TrainingResult, param_col: str) -> "ParameterSpaceSummary":
+        """Get cross-validation statistics for a metric."""
         param_name = param_col.replace("param_", "")
         param_values = result.results[param_col].dropna()
 
@@ -496,6 +505,8 @@ class ParameterSpaceSummary:
 
 @dataclass(frozen=True)
 class CVResultsStatistics:
+    """Cross-validation results statistics for all metrics and parameters."""
+
     metrics: dict[str, CVMetricStatistics]
     parameter_summary: list[ParameterSpaceSummary]
 
