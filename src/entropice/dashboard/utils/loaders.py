@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import antimeridian
+import geopandas as gpd
 import pandas as pd
 import streamlit as st
 import toml
@@ -19,7 +20,7 @@ import entropice.utils.paths
 from entropice.dashboard.utils.formatters import TrainingResultDisplayInfo
 from entropice.ml.autogluon_training import AutoGluonTrainingSettings
 from entropice.ml.dataset import DatasetEnsemble, TrainingSet
-from entropice.ml.training import TrainingSettings
+from entropice.ml.randomsearch import TrainingSettings
 from entropice.utils.types import GridConfig, TargetDataset, Task, all_target_datasets, all_tasks
 
 
@@ -215,6 +216,37 @@ class TrainingResult:
             records.append(record)
         return pd.DataFrame.from_records(records)
 
+    @staticmethod
+    def calculate_inference_maps(training_results: list["TrainingResult"]) -> gpd.GeoDataFrame:
+        """Calculate the mean and standard deviation of inference maps across multiple training results."""
+        assert len({tr.settings.grid for tr in training_results}) == 1, "All training results must have the same grid"
+        assert len({tr.settings.level for tr in training_results}) == 1, "All training results must have the same level"
+
+        grid = training_results[0].settings.grid
+        level = training_results[0].settings.level
+        gridfile = entropice.utils.paths.get_grid_file(grid, level)
+        cells = gpd.read_parquet(gridfile, columns=["cell_id", "geometry"])
+        if grid == "hex":
+            cells["cell_id"] = cells["cell_id"].apply(lambda x: int(x, 16))
+        cells = cells.set_index("cell_id")
+
+        vals = []
+        for tr in training_results:
+            preds_file = tr.path / "predicted_probabilities.parquet"
+            if not preds_file.exists():
+                continue
+            preds = pd.read_parquet(preds_file, columns=["cell_id", "predicted"]).set_index("cell_id")
+            if preds["predicted"].dtype == "category":
+                preds["predicted"] = preds["predicted"].cat.codes
+            vals.append(preds)
+        all_preds = pd.concat(vals, axis=1)
+        mean_preds = all_preds.mean(axis=1)
+        std_preds = all_preds.std(axis=1)
+        cells["mean_prediction"] = mean_preds
+        cells["std_prediction"] = std_preds
+
+        return cells.reset_index()
+
 
 @st.cache_data(ttl=300)  # Cache for 5 minutes
 def load_all_training_results() -> list[TrainingResult]:
@@ -408,6 +440,185 @@ def load_training_sets(ensemble: DatasetEnsemble) -> dict[TargetDataset, dict[Ta
         for task in all_tasks:
             train_data_dict[target][task] = ensemble.create_training_set(target=target, task=task)
     return train_data_dict
+
+
+def get_available_experiments() -> list[str]:
+    """Get list of available experiment names from the results directory.
+
+    Returns:
+        List of experiment directory names
+
+    """
+    results_dir = entropice.utils.paths.RESULTS_DIR
+    experiments = []
+
+    for item in results_dir.iterdir():
+        if not item.is_dir():
+            continue
+
+        # Check if this directory contains training results (has subdirs with training results files)
+        has_training_results = False
+        for subitem in item.iterdir():
+            if not subitem.is_dir():
+                continue
+            # Check for either RandomSearchCV or AutoGluon result files
+            if (subitem / "search_results.parquet").exists() or (subitem / "leaderboard.parquet").exists():
+                has_training_results = True
+                break
+
+        if has_training_results:
+            experiments.append(item.name)
+
+    return sorted(experiments)
+
+
+def load_experiment_training_results(experiment_name: str) -> list[TrainingResult]:
+    """Load all training results for a specific experiment.
+
+    Args:
+        experiment_name: Name of the experiment directory
+
+    Returns:
+        List of TrainingResult objects for the experiment
+
+    """
+    experiment_dir = entropice.utils.paths.RESULTS_DIR / experiment_name
+    if not experiment_dir.exists():
+        return []
+
+    training_results: list[TrainingResult] = []
+    for result_path in experiment_dir.iterdir():
+        if not result_path.is_dir():
+            continue
+        # Skip AutoGluon results
+        if "autogluon" in result_path.name.lower():
+            continue
+
+        try:
+            training_result = TrainingResult.from_path(result_path, experiment_name)
+            training_results.append(training_result)
+        except FileNotFoundError:
+            pass  # Skip incomplete results
+
+    # Sort by creation time (most recent first)
+    training_results.sort(key=lambda tr: tr.created_at, reverse=True)
+    return training_results
+
+
+def load_experiment_autogluon_results(experiment_name: str) -> list[AutogluonTrainingResult]:
+    """Load all AutoGluon training results for a specific experiment.
+
+    Args:
+        experiment_name: Name of the experiment directory
+
+    Returns:
+        List of AutogluonTrainingResult objects for the experiment
+
+    """
+    experiment_dir = entropice.utils.paths.RESULTS_DIR / experiment_name
+    if not experiment_dir.exists():
+        return []
+
+    training_results: list[AutogluonTrainingResult] = []
+    for result_path in experiment_dir.iterdir():
+        if not result_path.is_dir():
+            continue
+        # Only include AutoGluon results
+        if "autogluon" not in result_path.name.lower():
+            continue
+
+        try:
+            training_result = AutogluonTrainingResult.from_path(result_path, experiment_name)
+            training_results.append(training_result)
+        except FileNotFoundError:
+            pass  # Skip incomplete results
+
+    # Sort by creation time (most recent first)
+    training_results.sort(key=lambda tr: tr.created_at, reverse=True)
+    return training_results
+
+
+def create_experiment_summary_df(
+    training_results: list[TrainingResult], autogluon_results: list[AutogluonTrainingResult]
+) -> pd.DataFrame:
+    """Create a summary DataFrame for all results in an experiment.
+
+    Args:
+        training_results: List of TrainingResult objects
+        autogluon_results: List of AutogluonTrainingResult objects
+
+    Returns:
+        DataFrame with summary statistics for the experiment
+
+    """
+    records = []
+
+    # Add RandomSearchCV results
+    for tr in training_results:
+        info = tr.display_info
+        best_metric_name = tr._get_best_metric_name()
+
+        record = {
+            "method": "RandomSearchCV",
+            "task": info.task,
+            "target": info.target,
+            "model": info.model,
+            "grid": info.grid,
+            "level": info.level,
+            "grid_level": f"{info.grid}_{info.level}",
+            "train_score": tr.train_metrics.get(best_metric_name, float("nan")),
+            "test_score": tr.test_metrics.get(best_metric_name, float("nan")),
+            "combined_score": tr.combined_metrics.get(best_metric_name, float("nan")),
+            "best_metric": best_metric_name,
+            "n_trials": len(tr.results),
+            "created_at": tr.created_at,
+            "path": tr.path,
+        }
+
+        # Add all train metrics
+        for metric, value in tr.train_metrics.items():
+            record[f"train_{metric}"] = value
+
+        # Add all test metrics
+        for metric, value in tr.test_metrics.items():
+            record[f"test_{metric}"] = value
+
+        # Add all combined metrics
+        for metric, value in tr.combined_metrics.items():
+            record[f"combined_{metric}"] = value
+
+        records.append(record)
+
+    # Add AutoGluon results
+    for ag in autogluon_results:
+        info = ag.display_info
+        best_metric_name = ag._get_best_metric_name()
+
+        record = {
+            "method": "AutoGluon",
+            "task": info.task,
+            "target": info.target,
+            "model": "ensemble",  # AutoGluon is an ensemble
+            "grid": info.grid,
+            "level": info.level,
+            "grid_level": f"{info.grid}_{info.level}",
+            "train_score": float("nan"),  # AutoGluon doesn't separate train scores
+            "test_score": ag.test_metrics.get(best_metric_name, float("nan")),
+            "combined_score": float("nan"),
+            "best_metric": best_metric_name,
+            "n_trials": len(ag.leaderboard),
+            "created_at": ag.created_at,
+            "path": ag.path,
+        }
+
+        # Add test metrics
+        for metric, value in ag.test_metrics.items():
+            if isinstance(value, (int, float)):
+                record[f"test_{metric}"] = value
+
+        records.append(record)
+
+    return pd.DataFrame(records)
 
 
 @dataclass

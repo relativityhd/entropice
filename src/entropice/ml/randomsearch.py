@@ -1,8 +1,7 @@
-"""Training of classification models training."""
+"""DEPRECATED!!! Training of classification models training."""
 
 import pickle
 from dataclasses import asdict, dataclass
-from functools import partial
 from pathlib import Path
 
 import cyclopts
@@ -13,15 +12,7 @@ import xarray as xr
 from rich import pretty, traceback
 from sklearn import set_config
 from sklearn.metrics import (
-    accuracy_score,
     confusion_matrix,
-    f1_score,
-    jaccard_score,
-    mean_absolute_error,
-    mean_squared_error,
-    precision_score,
-    r2_score,
-    recall_score,
 )
 from sklearn.model_selection import KFold, RandomizedSearchCV
 from stopuhr import stopwatch
@@ -30,11 +21,13 @@ from entropice.ml.dataset import DatasetEnsemble, SplittedArrays
 from entropice.ml.inference import predict_proba
 from entropice.ml.models import (
     extract_espa_feature_importance,
+    extract_espa_state,
     extract_rf_feature_importance,
     extract_xgboost_feature_importance,
     get_model_hpo_config,
 )
-from entropice.utils.paths import get_cv_results_dir
+from entropice.utils.metrics import get_metrics, metric_functions
+from entropice.utils.paths import get_training_results_dir
 from entropice.utils.types import Model, TargetDataset, Task
 
 traceback.install()
@@ -44,56 +37,9 @@ pretty.install()
 cli = cyclopts.App("entropice-training", config=cyclopts.config.Toml("training-config.toml"))  # ty:ignore[invalid-argument-type]
 
 
-def _get_metrics(task: Task) -> tuple[list[str], str]:
-    """Get the list of metrics for a given task."""
-    if task == "binary":
-        return ["accuracy", "recall", "precision", "f1", "jaccard"], "f1"
-    elif task in ["count_regimes", "density_regimes"]:
-        return [
-            "accuracy",  # equals "f1_micro", "precision_micro", "recall_micro", "recall_weighted"
-            "f1_macro",
-            "f1_weighted",
-            "precision_macro",
-            "precision_weighted",
-            "recall_macro",
-            "jaccard_micro",
-            "jaccard_macro",
-            "jaccard_weighted",
-        ], "f1_weighted"
-    else:
-        return [
-            "neg_mean_squared_error",
-            "neg_mean_absolute_error",
-            "r2",
-        ], "r2"
-
-
-# Compute other metrics - using predictions directly instead of re-predicting for each metric
-# Use functools.partial for cleaner metric definitions with non-default parameters
-_metric_functions = {
-    "accuracy": accuracy_score,
-    "recall": recall_score,
-    "precision": precision_score,
-    "f1": f1_score,
-    "jaccard": jaccard_score,
-    "recall_macro": partial(recall_score, average="macro"),
-    "recall_weighted": partial(recall_score, average="weighted"),
-    "precision_macro": partial(precision_score, average="macro"),
-    "precision_weighted": partial(precision_score, average="weighted"),
-    "f1_macro": partial(f1_score, average="macro"),
-    "f1_weighted": partial(f1_score, average="weighted"),
-    "jaccard_micro": partial(jaccard_score, average="micro"),
-    "jaccard_macro": partial(jaccard_score, average="macro"),
-    "jaccard_weighted": partial(jaccard_score, average="weighted"),
-    "neg_mean_squared_error": mean_squared_error,
-    "neg_mean_absolute_error": mean_absolute_error,
-    "r2": r2_score,
-}
-
-
 @cyclopts.Parameter("*")
 @dataclass(frozen=True, kw_only=True)
-class CVSettings:
+class RunSettings:
     """Cross-validation settings for model training."""
 
     n_iter: int = 2000
@@ -103,7 +49,7 @@ class CVSettings:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TrainingSettings(DatasetEnsemble, CVSettings):
+class TrainingSettings(DatasetEnsemble, RunSettings):
     """Helper Wrapper to store combined training and dataset ensemble settings."""
 
     param_grid: dict
@@ -115,14 +61,14 @@ class TrainingSettings(DatasetEnsemble, CVSettings):
 @cli.default
 def random_cv(
     dataset_ensemble: DatasetEnsemble,
-    settings: CVSettings = CVSettings(),
+    settings: RunSettings = RunSettings(),
     experiment: str | None = None,
 ) -> Path:
     """Perform random cross-validation on the training dataset.
 
     Args:
         dataset_ensemble (DatasetEnsemble): The dataset ensemble configuration.
-        settings (CVSettings): The cross-validation settings.
+        settings (RunSettings): The cross-validation settings.
         experiment (str | None): Optional experiment name for results directory.
 
     """
@@ -136,7 +82,7 @@ def random_cv(
     model_hpo_config = get_model_hpo_config(settings.model, settings.task)
     print(f"Using model: {settings.model} with parameters: {model_hpo_config.hp_config}")
     cv = KFold(n_splits=5, shuffle=True, random_state=42)
-    metrics, refit = _get_metrics(settings.task)
+    metrics, refit = get_metrics(settings.task)
     search = RandomizedSearchCV(
         model_hpo_config.model,
         model_hpo_config.search_space,
@@ -175,12 +121,14 @@ def random_cv(
     )
     print(f"{refit.replace('_', ' ').capitalize()} on test set: {test_score:.3f}")
 
-    results_dir = get_cv_results_dir(
+    results_dir = get_training_results_dir(
         experiment=experiment,
         name="random_search",
         grid=dataset_ensemble.grid,
         level=dataset_ensemble.level,
         task=settings.task,
+        target=settings.target,
+        model_type=settings.model,
     )
 
     # Store the search settings
@@ -221,9 +169,9 @@ def random_cv(
 
     # Compute and StoreMetrics
     y = training_data.y.as_numpy()
-    test_metrics = {metric: _metric_functions[metric](y.test, y_pred.test) for metric in metrics}
-    train_metrics = {metric: _metric_functions[metric](y.train, y_pred.train) for metric in metrics}
-    combined_metrics = {metric: _metric_functions[metric](y.combined, y_pred.combined) for metric in metrics}
+    test_metrics = {metric: metric_functions[metric](y.test, y_pred.test) for metric in metrics}
+    train_metrics = {metric: metric_functions[metric](y.train, y_pred.train) for metric in metrics}
+    combined_metrics = {metric: metric_functions[metric](y.combined, y_pred.combined) for metric in metrics}
     all_metrics = {
         "test_metrics": test_metrics,
         "train_metrics": train_metrics,
@@ -255,31 +203,30 @@ def random_cv(
 
     # Get the inner state of the best estimator
     if settings.model == "espa":
-        state = extract_espa_feature_importance(best_estimator, training_data)
+        state = extract_espa_state(best_estimator, training_data)
         state_file = results_dir / "best_estimator_state.nc"
         print(f"Storing best estimator state to {state_file}")
         state.to_netcdf(state_file, engine="h5netcdf")
+        fi = extract_espa_feature_importance(best_estimator, training_data)
+        fi_file = results_dir / "best_estimator_feature_importance.parquet"
+        print(f"Storing best estimator feature importance to {fi_file}")
+        fi.to_parquet(fi_file)
 
     elif settings.model == "xgboost":
-        state = extract_xgboost_feature_importance(best_estimator, training_data)
-        state_file = results_dir / "best_estimator_state.nc"
-        print(f"Storing best estimator state to {state_file}")
-        state.to_netcdf(state_file, engine="h5netcdf")
+        fi = extract_xgboost_feature_importance(best_estimator, training_data)
+        fi_file = results_dir / "best_estimator_feature_importance.parquet"
+        print(f"Storing best estimator feature importance to {fi_file}")
+        fi.to_parquet(fi_file)
 
     elif settings.model == "rf":
-        state = extract_rf_feature_importance(best_estimator, training_data)
-        state_file = results_dir / "best_estimator_state.nc"
-        print(f"Storing best estimator state to {state_file}")
-        state.to_netcdf(state_file, engine="h5netcdf")
+        fi = extract_rf_feature_importance(best_estimator, training_data)
+        fi_file = results_dir / "best_estimator_feature_importance.parquet"
+        print(f"Storing best estimator feature importance to {fi_file}")
+        fi.to_parquet(fi_file)
 
     # Predict probabilities for all cells
     print("Predicting probabilities for all cells...")
-    preds = predict_proba(dataset_ensemble, model=best_estimator, device=device)
-    if training_data.targets["y"].dtype == "category":
-        preds["predicted"] = preds["predicted"].astype("category")
-        preds["predicted"] = preds["predicted"].cat.set_categories(
-            training_data.targets["y"].cat.categories, ordered=True
-        )
+    preds = predict_proba(dataset_ensemble, model=best_estimator, task=settings.task, device=device)
     print(f"Predicted probabilities DataFrame with {len(preds)} entries.")
     preds_file = results_dir / "predicted_probabilities.parquet"
     print(f"Storing predicted probabilities to {preds_file}")

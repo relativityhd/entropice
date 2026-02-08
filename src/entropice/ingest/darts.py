@@ -27,6 +27,7 @@ pretty.install()
 
 darts_v1_l2_file = DARTS_V1_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
 darts_v1_l2_cov_file = DARTS_V1_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
+darts_v1_corrections = DARTS_V1_DIR / "negative_correction.geojson"
 darts_ml_training_labels_repo = DARTS_MLLABELS_DIR / "ML_training_labels" / "retrogressive_thaw_slumps"
 
 cli = cyclopts.App(name="darts-rts")
@@ -153,6 +154,22 @@ def extract_darts_v1(grid: Grid, level: int):
         darts_l2 = gpd.read_parquet(darts_v1_l2_file)
         darts_cov_l2 = gpd.read_parquet(darts_v1_l2_cov_file)
         grid_gdf, cell_areas = _load_grid(grid, level)
+        corrections = gpd.read_file(darts_v1_corrections).to_crs(darts_l2.crs)
+
+    with stopwatch("Apply corrections"):
+        # The correction file is just an area of sure negatives
+        # Thus, we first need to remove all RTS labels that intersect with the correction area,
+        darts_l2 = gpd.overlay(darts_l2, corrections, how="difference")
+        # then we need to add the correction area as coverage to the coverage file per year.
+        darts_cov_l2_cor = []
+        for year in darts_cov_l2["year"].unique():
+            year_cov = darts_cov_l2[darts_cov_l2["year"] == year]
+            year_cov_cor = gpd.overlay(year_cov, corrections, how="union")
+            year_cov_cor["year"] = year
+            darts_cov_l2_cor.append(year_cov_cor)
+        darts_cov_l2_cor = gpd.GeoDataFrame(pd.concat(darts_cov_l2_cor, ignore_index=True))
+        darts_cov_l2_cor["year"] = darts_cov_l2_cor["year"].astype(int)
+        darts_cov_l2 = darts_cov_l2_cor
 
     with stopwatch("Assign RTS to grid"):
         grid_l2 = grid_gdf.overlay(darts_l2.to_crs(grid_gdf.crs), how="intersection")

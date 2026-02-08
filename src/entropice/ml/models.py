@@ -3,16 +3,30 @@
 from dataclasses import dataclass, field
 from typing import TypedDict
 
+import cupy as cp
+import pandas as pd
 import scipy.stats
+import torch
 import xarray as xr
+from autogluon.tabular import TabularPredictor
 from cuml.ensemble import RandomForestClassifier, RandomForestRegressor
 from cuml.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from entropy import ESPAClassifier
 from scipy.stats._distn_infrastructure import rv_continuous_frozen, rv_discrete_frozen
+from sklearn.model_selection import (
+    GroupKFold,
+    GroupShuffleSplit,
+    KFold,
+    ShuffleSplit,
+    StratifiedGroupKFold,
+    StratifiedKFold,
+    StratifiedShuffleSplit,
+)
+from sklearn.pipeline import Pipeline
 from xgboost.sklearn import XGBClassifier, XGBRegressor
 
 from entropice.ml.dataset import TrainingSet
-from entropice.utils.types import Task
+from entropice.utils.types import Splitter, Task
 
 
 class Distribution(TypedDict):
@@ -35,6 +49,47 @@ type SupportedModel = (
 )
 
 
+def get_search_space(hp_config: HPConfig) -> dict[str, list | rv_continuous_frozen | rv_discrete_frozen]:
+    """Convert the HPConfig into a search space dictionary usable by sklearn's RandomizedSearchCV."""
+    search_space = {}
+    for key, dist in hp_config.items():
+        if isinstance(dist, list):
+            search_space[key] = dist
+            continue
+        assert hasattr(scipy.stats, dist["distribution"]), (
+            f"Unknown distribution type for {key}: {dist['distribution']}"
+        )
+        distfn = getattr(scipy.stats, dist["distribution"])
+        search_space[key] = distfn(dist["low"], dist["high"])
+    return search_space
+
+
+def is_classifier(model: Pipeline | SupportedModel | TabularPredictor) -> bool:
+    """Check if the model is a classifier."""
+    if isinstance(model, TabularPredictor):
+        return model.problem_type in ["binary", "multiclass"]
+    if isinstance(model, Pipeline):
+        # Check the last step of the pipeline for the model type
+        return is_classifier(model.steps[-1][1])
+    return isinstance(
+        model,
+        (ESPAClassifier, XGBClassifier, RandomForestClassifier, KNeighborsClassifier),
+    )
+
+
+def is_regressor(model: Pipeline | SupportedModel | TabularPredictor) -> bool:
+    """Check if the model is a regressor."""
+    if isinstance(model, TabularPredictor):
+        return model.problem_type in ["regression"]
+    if isinstance(model, Pipeline):
+        # Check the last step of the pipeline for the model type
+        return is_regressor(model.steps[-1][1])
+    return isinstance(
+        model,
+        (XGBRegressor, RandomForestRegressor, KNeighborsRegressor),
+    )
+
+
 @dataclass(frozen=True)
 class ModelHPOConfig:
     """Model - Hyperparameter Optimization Configuration."""
@@ -46,32 +101,43 @@ class ModelHPOConfig:
     @property
     def search_space(self) -> dict[str, list | rv_continuous_frozen | rv_discrete_frozen]:
         """Convert the HPConfig into a search space dictionary usable by sklearn's RandomizedSearchCV."""
-        search_space = {}
-        for key, dist in self.hp_config.items():
-            if isinstance(dist, list):
-                search_space[key] = dist
-                continue
-            assert hasattr(scipy.stats, dist["distribution"]), (
-                f"Unknown distribution type for {key}: {dist['distribution']}"
-            )
-            distfn = getattr(scipy.stats, dist["distribution"])
-            search_space[key] = distfn(dist["low"], dist["high"])
-        return search_space
+        return get_search_space(self.hp_config)
 
 
 # Hardcode Search Settings for now
 espa_hpconfig: HPConfig = {
     "eps_cl": {"distribution": "loguniform", "low": 1e-11, "high": 1e-6},
     "eps_e": {"distribution": "loguniform", "low": 1e4, "high": 1e8},
-    "initial_K": {"distribution": "randint", "low": 400, "high": 800},
+    "initial_K": {"distribution": "randint", "low": 50, "high": 800},
 }
 xgboost_hpconfig: HPConfig = {
-    "learning_rate": {"distribution": "loguniform", "low": 1e-3, "high": 1e-1},
-    "n_estimators": {"distribution": "randint", "low": 50, "high": 2000},
+    # Learning & Regularization
+    "learning_rate": {"distribution": "loguniform", "low": 0.01, "high": 0.3},
+    "n_estimators": {"distribution": "randint", "low": 100, "high": 500},
+    # Tree Structure (critical for overfitting control)
+    "max_depth": {"distribution": "randint", "low": 3, "high": 10},
+    # "min_child_weight": {"distribution": "randint", "low": 1, "high": 10},
+    # Feature Sampling (important for high-dimensional data)
+    "colsample_bytree": {"distribution": "uniform", "low": 0.3, "high": 1.0},
+    # "colsample_bylevel": {"distribution": "uniform", "low": 0.3, "high": 1.0},
+    # Row Sampling
+    # "subsample": {"distribution": "uniform", "low": 0.5, "high": 1.0},
+    # Regularization
+    # "reg_alpha": {"distribution": "loguniform", "low": 1e-8, "high": 1.0},  # L1
+    "reg_lambda": {"distribution": "loguniform", "low": 1e-8, "high": 10.0},  # L2
 }
 rf_hpconfig: HPConfig = {
-    "max_depth": {"distribution": "randint", "low": 5, "high": 50},
-    "n_estimators": {"distribution": "randint", "low": 50, "high": 1000},
+    # Tree Structure
+    "max_depth": {"distribution": "randint", "low": 10, "high": 50},
+    "n_estimators": {"distribution": "randint", "low": 50, "high": 300},
+    # Split Criteria (critical for >100 features)
+    "max_features": {"distribution": "uniform", "low": 0.1, "high": 0.5},  # sqrt(100) ≈ 10% of features
+    "min_samples_split": {"distribution": "randint", "low": 2, "high": 20},
+    # "min_samples_leaf": {"distribution": "randint", "low": 1, "high": 10},
+    # Regularization (cuML specific)
+    # "min_impurity_decrease": {"distribution": "loguniform", "low": 1e-7, "high": 1e-2},
+    # Bootstrap
+    # "max_samples": {"distribution": "uniform", "low": 0.5, "high": 1.0},
 }
 knn_hpconfig: HPConfig = {
     "n_neighbors": {"distribution": "randint", "low": 10, "high": 200},
@@ -134,7 +200,7 @@ def get_model_hpo_config(model: str, task: Task, **model_kwargs) -> ModelHPOConf
             raise ValueError(f"Unsupported model/task combination: {model}/{task}")
 
 
-def extract_espa_feature_importance(model: ESPAClassifier, training_data: TrainingSet) -> xr.Dataset:
+def extract_espa_state(model: ESPAClassifier, training_data: TrainingSet) -> xr.Dataset:
     """Extract the inner state of a trained ESPAClassifier as an xarray Dataset."""
     # Annotate the state with xarray metadata
     boxes = list(range(model.K_))
@@ -157,7 +223,7 @@ def extract_espa_feature_importance(model: ESPAClassifier, training_data: Traini
         dims=["feature"],
         coords={"feature": training_data.feature_names},
         name="feature_weights",
-        attrs={"description": "Feature weights for each box."},
+        attrs={"description": "Weights for each feature."},
     )
     state = xr.Dataset(
         {
@@ -172,130 +238,68 @@ def extract_espa_feature_importance(model: ESPAClassifier, training_data: Traini
     return state
 
 
-def extract_xgboost_feature_importance(model: XGBClassifier | XGBRegressor, training_data: TrainingSet) -> xr.Dataset:
-    """Extract feature importance from a trained XGBoost model as an xarray Dataset."""
-    # Extract XGBoost-specific information
-    # Get the underlying booster
+def extract_espa_feature_importance(model: ESPAClassifier, training_data: TrainingSet) -> pd.DataFrame:
+    """Extract feature importance from a trained ESPAClassifier as a pandas DataFrame."""
+    weights = model.W_
+    if isinstance(weights, torch.Tensor):
+        weights = weights.cpu().numpy()
+    elif isinstance(weights, cp.ndarray):
+        weights = weights.get()
+    return pd.DataFrame(
+        {"importance": weights},
+        index=training_data.feature_names,
+    )
+
+
+def extract_xgboost_feature_importance(model: XGBClassifier | XGBRegressor, training_data: TrainingSet) -> pd.DataFrame:
+    """Extract feature importance from a trained XGBoost model as a pandas DataFrame."""
     booster = model.get_booster()
-
-    # Feature importance with different importance types
-    # Note: get_score() returns dict with keys like 'f0', 'f1', etc. (feature indices)
-    importance_weight = booster.get_score(importance_type="weight")
-    importance_gain = booster.get_score(importance_type="gain")
-    importance_cover = booster.get_score(importance_type="cover")
-    importance_total_gain = booster.get_score(importance_type="total_gain")
-    importance_total_cover = booster.get_score(importance_type="total_cover")
-
-    # Create aligned arrays for all features (including zero-importance)
-    def align_importance(importance_dict, features):
-        """Align importance dict to feature list, filling missing with 0.
-
-        XGBoost returns feature indices (f0, f1, ...) as keys, so we need to map them.
-        """
-        return [importance_dict.get(f"f{i}", 0.0) for i in range(len(features))]
-
-    feature_importance_weight = xr.DataArray(
-        align_importance(importance_weight, training_data.feature_names),
-        dims=["feature"],
-        coords={"feature": training_data.feature_names},
-        name="feature_importance_weight",
-        attrs={"description": "Number of times a feature is used to split the data across all trees."},
-    )
-    feature_importance_gain = xr.DataArray(
-        align_importance(importance_gain, training_data.feature_names),
-        dims=["feature"],
-        coords={"feature": training_data.feature_names},
-        name="feature_importance_gain",
-        attrs={"description": "Average gain across all splits the feature is used in."},
-    )
-    feature_importance_cover = xr.DataArray(
-        align_importance(importance_cover, training_data.feature_names),
-        dims=["feature"],
-        coords={"feature": training_data.feature_names},
-        name="feature_importance_cover",
-        attrs={"description": "Average coverage across all splits the feature is used in."},
-    )
-    feature_importance_total_gain = xr.DataArray(
-        align_importance(importance_total_gain, training_data.feature_names),
-        dims=["feature"],
-        coords={"feature": training_data.feature_names},
-        name="feature_importance_total_gain",
-        attrs={"description": "Total gain across all splits the feature is used in."},
-    )
-    feature_importance_total_cover = xr.DataArray(
-        align_importance(importance_total_cover, training_data.feature_names),
-        dims=["feature"],
-        coords={"feature": training_data.feature_names},
-        name="feature_importance_total_cover",
-        attrs={"description": "Total coverage across all splits the feature is used in."},
-    )
-
-    # Store tree information
-    n_trees = booster.num_boosted_rounds()
-
-    state = xr.Dataset(
-        {
-            "feature_importance_weight": feature_importance_weight,
-            "feature_importance_gain": feature_importance_gain,
-            "feature_importance_cover": feature_importance_cover,
-            "feature_importance_total_gain": feature_importance_total_gain,
-            "feature_importance_total_cover": feature_importance_total_cover,
-        },
-        attrs={
-            "description": "Inner state of the best XGBClassifier from RandomizedSearchCV.",
-            "n_trees": n_trees,
-            "objective": str(model.objective),
-        },
-    )
-    return state
+    fi = {}
+    for metric in ["weight", "gain", "cover", "total_gain", "total_cover"]:
+        scores = booster.get_score(importance_type=metric)
+        fi[metric] = [scores.get(f"f{i}", 0.0) for i in range(len(training_data.feature_names))]
+    return pd.DataFrame(fi, index=training_data.feature_names)
 
 
 def extract_rf_feature_importance(
     model: RandomForestClassifier | RandomForestRegressor, training_data: TrainingSet
-) -> xr.Dataset:
-    """Extract feature importance from a trained RandomForest model as an xarray Dataset."""
+) -> pd.DataFrame:
+    """Extract feature importance from a trained RandomForest model as a pandas DataFrame."""
     # Extract Random Forest-specific information
     # Note: cuML's RandomForestClassifier doesn't expose individual trees (estimators_)
     # like sklearn does, so we can only extract feature importances and model parameters
 
     # Feature importances (Gini importance)
-    feature_importances = model.feature_importances_
+    feature_importances = {"gini": model.feature_importances_}
+    return pd.DataFrame(feature_importances, index=training_data.feature_names)
 
-    feature_importance = xr.DataArray(
-        feature_importances,
-        dims=["feature"],
-        coords={"feature": training_data.feature_names},
-        name="feature_importance",
-        attrs={"description": "Gini importance (impurity-based feature importance)."},
-    )
 
-    # cuML RF doesn't expose individual trees, so we store model parameters instead
-    n_estimators = model.n_estimators
-    max_depth = model.max_depth
-
-    # OOB score if available
-    oob_score = None
-    if hasattr(model, "oob_score_") and model.oob_score:
-        oob_score = float(model.oob_score_)
-
-    # cuML RandomForest doesn't provide per-tree statistics like sklearn
-    # Store what we have: feature importances and model configuration
-    attrs = {
-        "description": "Inner state of the best RandomForestClassifier from RandomizedSearchCV (cuML).",
-        "n_estimators": int(n_estimators),
-        "note": "cuML RandomForest does not expose individual tree statistics like sklearn",
-    }
-
-    # Only add optional attributes if they have values
-    if max_depth is not None:
-        attrs["max_depth"] = int(max_depth)
-    if oob_score is not None:
-        attrs["oob_score"] = oob_score
-
-    state = xr.Dataset(
-        {
-            "feature_importance": feature_importance,
-        },
-        attrs=attrs,
-    )
-    return state
+def get_splitter(
+    splitter: Splitter, n_splits: int
+) -> (
+    KFold
+    | StratifiedKFold
+    | ShuffleSplit
+    | StratifiedShuffleSplit
+    | GroupKFold
+    | StratifiedGroupKFold
+    | GroupShuffleSplit
+):
+    """Get a scikit-learn splitter object based on the specified splitter type."""
+    match splitter:
+        case "kfold":
+            return KFold(n_splits=n_splits, shuffle=True, random_state=42)
+        case "shuffle":
+            return ShuffleSplit(n_splits=n_splits, test_size=0.2, random_state=42)
+        case "stratified":
+            return StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+        case "stratified_shuffle":
+            return StratifiedShuffleSplit(n_splits=n_splits, test_size=0.2, random_state=42)
+        case "group":
+            return GroupKFold(n_splits=n_splits, shuffle=True, random_state=42)
+        case "stratified_group":
+            return StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=42)
+        case "shuffle_group":
+            return GroupShuffleSplit(n_splits=n_splits, test_size=0.2, random_state=42)
+        case _:
+            raise ValueError(f"Unsupported splitter type: {splitter}")

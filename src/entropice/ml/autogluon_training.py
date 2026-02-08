@@ -1,4 +1,4 @@
-"""Training with AutoGluon TabularPredictor for automated ML."""
+"""DePRECATED!!! Training with AutoGluon TabularPredictor for automated ML."""
 
 import pickle
 from dataclasses import asdict, dataclass
@@ -12,7 +12,7 @@ from sklearn import set_config
 from stopuhr import stopwatch
 
 from entropice.ml.dataset import DatasetEnsemble
-from entropice.utils.paths import get_autogluon_results_dir
+from entropice.utils.paths import get_training_results_dir
 from entropice.utils.types import TargetDataset, Task
 
 traceback.install()
@@ -101,11 +101,13 @@ def autogluon_train(
     print(f"📈 Evaluation metric: {eval_metric}")
 
     # Create results directory
-    results_dir = get_autogluon_results_dir(
+    results_dir = get_training_results_dir(
         experiment=experiment,
         grid=dataset_ensemble.grid,
         level=dataset_ensemble.level,
         task=settings.task,
+        target=settings.target,
+        name="autogluon",
     )
     print(f"\n💾 Results directory: {results_dir}")
 

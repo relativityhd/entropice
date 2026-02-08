@@ -85,7 +85,7 @@ def render_inference_statistics_section(predictions_gdf: gpd.GeoDataFrame, task:
 
     Args:
         predictions_gdf: GeoDataFrame with predictions.
-        task: Task type ('binary', 'count', 'density').
+        task: Task type ('binary', 'count_regimes', 'density_regimes', 'count', 'density').
 
     """
     st.header("📊 Inference Summary")
@@ -125,7 +125,7 @@ def render_class_distribution_section(predictions_gdf: gpd.GeoDataFrame, task: s
 
     Args:
         predictions_gdf: GeoDataFrame with predictions.
-        task: Task type ('binary', 'count', 'density').
+        task: Task type ('binary', 'count_regimes', 'density_regimes', 'count', 'density').
 
     """
     st.header("📈 Class Distribution")
@@ -138,7 +138,7 @@ def render_class_comparison_section(predictions_gdf: gpd.GeoDataFrame, task: str
 
     Args:
         predictions_gdf: GeoDataFrame with predictions.
-        task: Task type ('binary', 'count', 'density').
+        task: Task type ('binary', 'count_regimes', 'density_regimes', 'count', 'density').
 
     """
     st.header("🔍 Class Comparison Analysis")

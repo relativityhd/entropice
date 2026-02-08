@@ -18,7 +18,7 @@ from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
 from functools import cache, cached_property
 from itertools import product
-from typing import Literal, cast
+from typing import Literal, TypeVar, cast
 
 import cupy as cp
 import cyclopts
@@ -28,6 +28,7 @@ import pandas as pd
 import seaborn as sns
 import torch
 import xarray as xr
+from cuml import KMeans
 from rich import pretty, traceback
 from sklearn import set_config
 from sklearn.model_selection import train_test_split
@@ -118,26 +119,29 @@ def bin_values(
     return binned
 
 
+ArrayType = TypeVar("ArrayType", torch.Tensor, np.ndarray, cp.ndarray)
+
+
 @dataclass(frozen=True, eq=False)
-class SplittedArrays:
+class SplittedArrays[ArrayType: (torch.Tensor, np.ndarray, cp.ndarray)]:
     """Small wrapper for train and test arrays."""
 
-    train: torch.Tensor | np.ndarray | cp.ndarray
-    test: torch.Tensor | np.ndarray | cp.ndarray
+    train: ArrayType
+    test: ArrayType
 
     @cached_property
-    def combined(self) -> torch.Tensor | np.ndarray | cp.ndarray:
+    def combined(self) -> ArrayType:
         """Combined train and test arrays."""
         if isinstance(self.train, torch.Tensor) and isinstance(self.test, torch.Tensor):
-            return torch.cat([self.train, self.test], dim=0)
+            return torch.cat([self.train, self.test], dim=0)  # ty:ignore[invalid-return-type]
         elif isinstance(self.train, cp.ndarray) and isinstance(self.test, cp.ndarray):
             return cp.concatenate([self.train, self.test], axis=0)
         elif isinstance(self.train, np.ndarray) and isinstance(self.test, np.ndarray):
-            return np.concatenate([self.train, self.test], axis=0)
+            return np.concatenate([self.train, self.test], axis=0)  # ty:ignore[invalid-return-type]
         else:
             raise TypeError("Incompatible types for train and test arrays.")
 
-    def as_numpy(self) -> "SplittedArrays":
+    def as_numpy(self) -> "SplittedArrays[np.ndarray]":
         """Return the arrays as numpy arrays."""
         train_np = (
             self.train.cpu().numpy()
@@ -157,13 +161,13 @@ class SplittedArrays:
 
 
 @dataclass(frozen=True, eq=False)
-class TrainingSet:
+class TrainingSet[ArrayType: (torch.Tensor, np.ndarray, cp.ndarray)]:
     """Container for the training dataset."""
 
     targets: gpd.GeoDataFrame
     features: pd.DataFrame
-    X: SplittedArrays
-    y: SplittedArrays
+    X: SplittedArrays[ArrayType]
+    y: SplittedArrays[ArrayType]
     z: pd.Series
     split: pd.Series
 
@@ -213,6 +217,16 @@ class TrainingSet:
     def feature_names(self) -> list[str]:
         """Names of the features."""
         return self.features.columns.tolist()
+
+    @cached_property
+    def clusters(self) -> pd.Series:
+        """Geo-Cluster assignments for each sample, based on the geometries of the target GeoDataFrame."""
+        centroids = self.targets.to_crs("EPSG:3413")["geometry"].centroid
+        centroids = cp.array([centroids.x.to_numpy(), centroids.y.to_numpy()]).T
+        # Use kMeans to cluster the centroids into 10 clusters
+        kmeans = KMeans(n_clusters=10, random_state=42)
+        clusters = kmeans.fit_predict(centroids).get()
+        return pd.Series(clusters, index=self.targets.index)
 
     def __len__(self):
         return len(self.z)

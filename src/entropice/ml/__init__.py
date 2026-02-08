@@ -7,6 +7,6 @@ This package contains modules for machine learning workflows:
 - inference: Batch prediction pipeline for trained classifiers
 """
 
-from . import dataset, inference, training
+from . import dataset, inference, randomsearch
 
-__all__ = ["dataset", "inference", "training"]
+__all__ = ["dataset", "inference", "randomsearch"]

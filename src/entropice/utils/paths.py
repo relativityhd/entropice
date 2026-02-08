@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from entropice.utils.types import Grid, Task, TemporalMode
+from entropice.utils.types import Grid, Model, TargetDataset, Task, TemporalMode
 
 DATA_DIR = (
     Path(os.environ.get("FAST_DATA_DIR", None) or os.environ.get("DATA_DIR", None) or "data").resolve() / "entropice"
@@ -147,12 +147,14 @@ def get_dataset_stats_cache() -> Path:
     return cache_dir / "dataset_stats.pckl"
 
 
-def get_cv_results_dir(
+def get_training_results_dir(
     experiment: str | None,
     name: str,
     grid: Grid,
     level: int,
     task: Task,
+    target: TargetDataset,
+    model_type: Model | None = None,
 ) -> Path:
     gridname = _get_gridname(grid, level)
     now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -161,24 +163,9 @@ def get_cv_results_dir(
         experiment_dir.mkdir(parents=True, exist_ok=True)
     else:
         experiment_dir = RESULTS_DIR
-    results_dir = experiment_dir / f"{gridname}_{name}_cv{now}_{task}"
-    results_dir.mkdir(parents=True, exist_ok=True)
-    return results_dir
-
-
-def get_autogluon_results_dir(
-    experiment: str | None,
-    grid: Grid,
-    level: int,
-    task: Task,
-) -> Path:
-    gridname = _get_gridname(grid, level)
-    now = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    if experiment is not None:
-        experiment_dir = RESULTS_DIR / experiment
-        experiment_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        experiment_dir = RESULTS_DIR
-    results_dir = experiment_dir / f"{gridname}_autogluon_{now}_{task}"
+    parts = [gridname, name, now, task, target]
+    if model_type is not None:
+        parts.append(model_type)
+    results_dir = experiment_dir / "_".join(parts)
     results_dir.mkdir(parents=True, exist_ok=True)
     return results_dir

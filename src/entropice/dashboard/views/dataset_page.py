@@ -138,6 +138,7 @@ def render_dataset_page():
     )
     if era5_members:
         tab_names.append("🌡️ ERA5")
+    tab_names += ["🔗 Correlations"]
     tabs = st.tabs(tab_names)
 
     with tabs[0]:
@@ -168,6 +169,12 @@ def render_dataset_page():
             era5_member_dataset = {m: member_datasets[m] for m in era5_members}
             era5_member_stats = {m: stats.members[m] for m in era5_members}
             render_era5_tab(era5_member_dataset, grid_gdf, era5_member_stats)
+        tab_index += 1
 
+    with tabs[tab_index]:
+        st.header("🔗 Cross-Dataset Correlation Analysis")
+        # Extract grid area series
+        #     grid_area_series = grid_gdf.set_index("cell_id")["area_km2"] if "area_km2" in grid_gdf.columns else None
+        #    render_correlations_tab(member_datasets, grid_area_series=grid_area_series)
     st.balloons()
     stopwatch.summary()

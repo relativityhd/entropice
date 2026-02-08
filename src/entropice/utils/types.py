@@ -19,10 +19,15 @@ type TargetDataset = Literal["darts_v1", "darts_mllabels"]
 type L0SourceDataset = Literal["ArcticDEM", "ERA5", "AlphaEarth"]
 type L2SourceDataset = Literal["ArcticDEM", "ERA5-shoulder", "ERA5-seasonal", "ERA5-yearly", "AlphaEarth"]
 type Task = Literal["binary", "count_regimes", "density_regimes", "count", "density"]
-# TODO: Consider implementing a "timeseries" temporal mode
+# TODO: Consider implementing a "timeseries" and "event" temporal mode
 type TemporalMode = Literal["feature", "synopsis", 2018, 2019, 2020, 2021, 2022, 2023]
-type Model = Literal["espa", "xgboost", "rf", "knn"]
+type Model = Literal["espa", "xgboost", "rf", "knn", "autogluon"]
 type Stage = Literal["train", "inference", "visualization"]
+type HPSearch = Literal["random"]  # TODO Grid and Bayesian search
+type Splitter = Literal[
+    "kfold", "stratified", "shuffle", "stratified_shuffle", "group", "stratified_group", "shuffle_group"
+]
+type Scaler = Literal["standard", "minmax", "maxabs", "quantile", "none"]
 
 
 @dataclass(frozen=True)
