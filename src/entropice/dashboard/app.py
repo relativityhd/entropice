@@ -16,7 +16,6 @@ import streamlit as st
 from entropice.dashboard.views.dataset_page import render_dataset_page
 from entropice.dashboard.views.experiment_analysis_page import render_experiment_analysis_page
 from entropice.dashboard.views.inference_page import render_inference_page
-from entropice.dashboard.views.model_state_page import render_model_state_page
 from entropice.dashboard.views.overview_page import render_overview_page
 from entropice.dashboard.views.training_analysis_page import render_training_analysis_page
 
@@ -30,14 +29,13 @@ def main():
     data_page = st.Page(render_dataset_page, title="Dataset", icon="📊")
     training_analysis_page = st.Page(render_training_analysis_page, title="Training Results Analysis", icon="🦾")
     experiment_analysis_page = st.Page(render_experiment_analysis_page, title="Experiment Analysis", icon="🔬")
-    model_state_page = st.Page(render_model_state_page, title="Model State", icon="🧮")
     inference_page = st.Page(render_inference_page, title="Inference", icon="🗺️")
 
     pg = st.navigation(
         {
             "Overview": [overview_page],
             "Data": [data_page],
-            "Experiments": [training_analysis_page, experiment_analysis_page, model_state_page],
+            "Experiments": [training_analysis_page, experiment_analysis_page],
             "Inference": [inference_page],
         }
     )

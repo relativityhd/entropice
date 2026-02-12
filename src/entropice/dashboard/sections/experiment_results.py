@@ -2,16 +2,15 @@
 
 from datetime import datetime
 
-import pandas as pd
 import streamlit as st
 
-from entropice.dashboard.utils.loaders import AutogluonTrainingResult, TrainingResult
+from entropice.dashboard.utils.loaders import TrainingResult
 from entropice.utils.types import (
     GridConfig,
 )
 
 
-def render_training_results_summary(training_results: list[TrainingResult | AutogluonTrainingResult]):
+def render_training_results_summary(training_results: list[TrainingResult]):
     """Render summary metrics for training results."""
     st.header("📊 Training Results Summary")
     col1, col2, col3, col4 = st.columns(4)
@@ -24,7 +23,7 @@ def render_training_results_summary(training_results: list[TrainingResult | Auto
         st.metric("Total Runs", len(training_results))
 
     with col3:
-        models = {tr.settings.model for tr in training_results if hasattr(tr.settings, "model")}
+        models = {tr.run.model_type for tr in training_results}
         st.metric("Model Types", len(models))
 
     with col4:
@@ -34,15 +33,15 @@ def render_training_results_summary(training_results: list[TrainingResult | Auto
 
 
 @st.fragment
-def render_experiment_results(training_results: list[TrainingResult | AutogluonTrainingResult]):  # noqa: C901
+def render_experiment_results(training_results: list[TrainingResult]):  # noqa: C901
     """Render detailed experiment results table and expandable details."""
     st.header("🎯 Experiment Results")
 
     # Filters
     experiments = sorted({tr.experiment for tr in training_results if tr.experiment})
-    tasks = sorted({tr.settings.task for tr in training_results})
-    models = sorted({tr.settings.model if isinstance(tr, TrainingResult) else "autogluon" for tr in training_results})
-    grids = sorted({f"{tr.settings.grid}-{tr.settings.level}" for tr in training_results})
+    tasks = sorted({tr.run.task for tr in training_results})
+    models = sorted({tr.run.model_type for tr in training_results})
+    grids = sorted({f"{tr.run.dataset.grid}-{tr.run.dataset.level}" for tr in training_results})
 
     # Create filter columns
     filter_cols = st.columns(4)
@@ -83,30 +82,21 @@ def render_experiment_results(training_results: list[TrainingResult | AutogluonT
         )
 
     # Apply filters
-    filtered_results = training_results
+    filtered_results: list[TrainingResult] = training_results
     if selected_experiment != "All":
         filtered_results = [tr for tr in filtered_results if tr.experiment == selected_experiment]
     if selected_task != "All":
-        filtered_results = [tr for tr in filtered_results if tr.settings.task == selected_task]
-    if selected_model != "All" and selected_model != "autogluon":
-        filtered_results = [
-            tr for tr in filtered_results if isinstance(tr, TrainingResult) and tr.settings.model == selected_model
-        ]
-    elif selected_model == "autogluon":
-        filtered_results = [tr for tr in filtered_results if isinstance(tr, AutogluonTrainingResult)]
+        filtered_results = [tr for tr in filtered_results if tr.run.task == selected_task]
+    if selected_model != "All":
+        filtered_results = [tr for tr in filtered_results if tr.run.model_type == selected_model]
     if selected_grid != "All":
-        filtered_results = [tr for tr in filtered_results if f"{tr.settings.grid}-{tr.settings.level}" == selected_grid]
+        filtered_results = [
+            tr for tr in filtered_results if f"{tr.run.dataset.grid}-{tr.run.dataset.level}" == selected_grid
+        ]
 
     st.subheader("Results Table")
 
-    summary_df = TrainingResult.to_dataframe([tr for tr in filtered_results if isinstance(tr, TrainingResult)])
-    autogluon_df = AutogluonTrainingResult.to_dataframe(
-        [tr for tr in filtered_results if isinstance(tr, AutogluonTrainingResult)]
-    )
-    if len(summary_df) == 0:
-        summary_df = autogluon_df
-    elif len(autogluon_df) > 0:
-        summary_df = pd.concat([summary_df, autogluon_df], ignore_index=True)
+    summary_df = TrainingResult.to_dataframe(filtered_results)
 
     # Display with color coding for best scores
     st.dataframe(
@@ -120,25 +110,22 @@ def render_experiment_results(training_results: list[TrainingResult | AutogluonT
         for tr in filtered_results:
             tr_info = tr.display_info
             display_name = tr_info.get_display_name("model_first")
-            model = "autogluon" if isinstance(tr, AutogluonTrainingResult) else tr.settings.model
-            cv_splits = tr.settings.cv_splits if hasattr(tr.settings, "cv_splits") else "N/A"
+            model = tr.run.model_type
             with st.expander(display_name):
                 col1, col2 = st.columns([1, 2])
 
                 with col1:
-                    grid_config = GridConfig.from_grid_level((tr.settings.grid, tr.settings.level))
+                    grid_config = GridConfig.from_grid_level((tr.run.dataset.grid, tr.run.dataset.level))
                     st.write(
                         "**Configuration:**\n"
                         f"- **Experiment:** {tr.experiment}\n"
-                        f"- **Task:** {tr.settings.task}\n"
-                        f"- **Target:** {tr.settings.target}\n"
+                        f"- **Task:** {tr.run.task}\n"
+                        f"- **Target:** {tr.run.target}\n"
                         f"- **Model:** {model}\n"
                         f"- **Grid:** {grid_config.display_name}\n"
                         f"- **Created At:** {tr_info.timestamp.strftime('%Y-%m-%d %H:%M')}\n"
-                        f"- **Temporal Mode:** {tr.settings.temporal_mode}\n"
-                        f"- **Members:** {', '.join(tr.settings.members)}\n"
-                        f"- **CV Splits:** {cv_splits}\n"
-                        f"- **Classes:** {tr.settings.classes}\n"
+                        f"- **Temporal Mode:** {tr.run.dataset.temporal_mode}\n"
+                        f"- **Members:** {', '.join(tr.run.dataset.members)}\n"
                     )
 
                     file_str = "\n**Files:**\n"
@@ -155,29 +142,32 @@ def render_experiment_results(training_results: list[TrainingResult | AutogluonT
                             file_str += f"- 📄 `{file.name}`\n"
                     st.write(file_str)
                 with col2:
-                    if isinstance(tr, AutogluonTrainingResult):
+                    if tr.run.method_type == "AutoML":
                         st.write("**Leaderboard:**")
-                        st.dataframe(tr.leaderboard, width="stretch", hide_index=True)
+                        st.dataframe(tr.run.leaderboard, width="stretch", hide_index=True)
                     else:
                         st.write("**CV Score Summary:**")
                         # Extract all test scores
-                        metric_df = tr.get_metric_dataframe()
+                        metric_df = tr.get_cv_results_dataframe()
                         if metric_df is not None:
                             st.dataframe(metric_df, width="stretch", hide_index=True)
                         else:
                             st.write("No test scores found in results.")
 
+                        cv_results = tr.run.cv_results
+                        assert cv_results is not None, "CV results should not be None for non-AutoML runs"
+
                         # Show parameter space explored
-                        if "initial_K" in tr.results.columns:  # Common parameter
+                        if "initial_K" in cv_results.columns:  # Common parameter
                             st.write("\n**Parameter Ranges Explored:**")
                             for param in ["initial_K", "eps_cl", "eps_e"]:
-                                if param in tr.results.columns:
-                                    min_val = tr.results[param].min()
-                                    max_val = tr.results[param].max()
-                                    unique_vals = tr.results[param].nunique()
+                                if param in cv_results.columns:
+                                    min_val = cv_results[param].min()
+                                    max_val = cv_results[param].max()
+                                    unique_vals = cv_results[param].nunique()
                                     st.write(f"- **{param}:** {unique_vals} values ({min_val:.2e} to {max_val:.2e})")
 
                         st.write("**CV Results DataFrame:**")
-                        st.dataframe(tr.results, width="stretch", hide_index=True)
+                        st.dataframe(cv_results, width="stretch", hide_index=True)
 
                 st.write(f"\n**Path:** `{tr.path}`")

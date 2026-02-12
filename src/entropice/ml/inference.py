@@ -85,7 +85,7 @@ def predict_proba(
     grid_gdf = e.read_grid()
     for batch in e.create_inference_df(batch_size=batch_size):
         # Filter rows containing NaN values
-        batch = batch.dropna(axis=0, how="any")
+        batch = batch.dropna(axis="index", how="any")
 
         # Skip empty batches (all rows had NaN values)
         if len(batch) == 0:
@@ -96,7 +96,13 @@ def predict_proba(
 
         if isinstance(model, TabularPredictor):
             print(f"Predicting batch of size {len(batch)} ({type(batch)}) with AutoGluon TabularPredictor...")
-            batch_preds = model.predict(batch)
+            try:
+                batch_preds = model.predict(batch)
+            except Exception as ex:
+                print("Something went wrong")
+                print(batch)
+                print(batch.columns)
+                raise ex
             print(f"Batch predictions type: {type(batch_preds)}, shape: {batch_preds.shape}")
 
             assert isinstance(batch_preds, pd.DataFrame | pd.Series), (

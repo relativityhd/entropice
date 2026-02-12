@@ -34,12 +34,12 @@ def render_inference_maps_section(
 
     # Extract unique grid configurations from training results
     available_grid_configs = sorted(
-        {GridConfig.from_grid_level((tr.settings.grid, tr.settings.level)) for tr in training_results},
+        {GridConfig.from_grid_level((tr.run.dataset.grid, tr.run.dataset.level)) for tr in training_results},
         key=lambda gc: gc.sort_key,
     )
-    available_tasks = sorted({tr.settings.task for tr in training_results})
-    available_targets = sorted({tr.settings.target for tr in training_results})
-    available_models = sorted({tr.settings.model for tr in training_results})
+    available_tasks = sorted({tr.run.task for tr in training_results})
+    available_targets = sorted({tr.run.target for tr in training_results})
+    available_models = sorted({tr.run.model_type for tr in training_results})
 
     # Create form for selecting parameters
     with st.form("inference_map_form"):
@@ -92,11 +92,11 @@ def render_inference_maps_section(
         filtered_results = [
             tr
             for tr in training_results
-            if tr.settings.grid == selected_grid
-            and tr.settings.level == selected_level
-            and tr.settings.task == selected_task
-            and tr.settings.target in selected_targets
-            and tr.settings.model in selected_models
+            if tr.run.dataset.grid == selected_grid
+            and tr.run.dataset.level == selected_level
+            and tr.run.task == selected_task
+            and tr.run.target in selected_targets
+            and tr.run.model_type in selected_models
         ]
 
         if not filtered_results:

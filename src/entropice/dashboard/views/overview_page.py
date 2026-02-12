@@ -9,7 +9,7 @@ from entropice.dashboard.sections.experiment_results import (
     render_training_results_summary,
 )
 from entropice.dashboard.sections.storage_statistics import render_storage_statistics
-from entropice.dashboard.utils.loaders import load_all_autogluon_training_results, load_all_training_results
+from entropice.dashboard.utils.loaders import load_all_training_results
 from entropice.dashboard.utils.stats import DatasetStatistics, load_all_default_dataset_statistics
 
 
@@ -27,9 +27,6 @@ def render_overview_page():
     )
     # Load training results
     training_results = load_all_training_results()
-    autogluon_results = load_all_autogluon_training_results()
-    if len(autogluon_results) > 0:
-        training_results.extend(autogluon_results)
 
     if not training_results:
         st.warning("No training results found. Please run some training experiments first.")

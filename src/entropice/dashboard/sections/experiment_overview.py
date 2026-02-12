@@ -3,11 +3,7 @@
 import pandas as pd
 import streamlit as st
 
-from entropice.dashboard.utils.loaders import (
-    AutogluonTrainingResult,
-    TrainingResult,
-    get_available_experiments,
-)
+from entropice.dashboard.utils.loaders import TrainingResult, get_available_experiments
 
 
 def render_experiment_sidebar() -> str | None:
@@ -38,7 +34,6 @@ def render_experiment_sidebar() -> str | None:
 def render_experiment_overview(
     experiment_name: str,
     training_results: list[TrainingResult],
-    autogluon_results: list[AutogluonTrainingResult],
     summary_df: pd.DataFrame,
 ):
     """Render experiment overview section.
@@ -46,7 +41,6 @@ def render_experiment_overview(
     Args:
         experiment_name: Name of the experiment
         training_results: List of RandomSearchCV training results
-        autogluon_results: List of AutoGluon training results
         summary_df: Summary DataFrame with all results
 
     """
@@ -56,13 +50,15 @@ def render_experiment_overview(
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
-        st.metric("Total Training Runs", len(training_results) + len(autogluon_results))
+        st.metric("Total Training Runs", len(training_results))
 
     with col2:
-        st.metric("RandomSearchCV Runs", len(training_results))
+        hpsearch_runs = [tr for tr in training_results if tr.run.method_type == "HPOCV"]
+        st.metric("RandomSearchCV Runs", len(hpsearch_runs))
 
     with col3:
-        st.metric("AutoGluon Runs", len(autogluon_results))
+        autogluon_runs = [tr for tr in training_results if tr.run.method_type == "AutoML"]
+        st.metric("AutoGluon Runs", len(autogluon_runs))
 
     with col4:
         unique_configs = summary_df[["grid", "level", "task", "target"]].drop_duplicates()

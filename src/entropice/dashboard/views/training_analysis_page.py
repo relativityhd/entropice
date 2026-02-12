@@ -51,9 +51,9 @@ def render_analysis_settings_sidebar(training_results: list[TrainingResult]) -> 
         available_metrics = selected_result.available_metrics
 
         # Try to get refit metric from settings
-        if selected_result.settings.task == "binary":
+        if selected_result.run.task == "binary":
             refit_metric = "f1"
-        elif selected_result.settings.task in ["count_regimes", "density_regimes"]:
+        elif selected_result.run.task in ["count_regimes", "density_regimes"]:
             refit_metric = "f1_weighted"
         else:
             refit_metric = "r2"
@@ -121,23 +121,29 @@ def render_training_analysis_page():
     st.divider()
 
     # Render confusion matrices for classification, regression analysis for regression
-    if selected_result.settings.task in ["binary", "count_regimes", "density_regimes"]:
+    if selected_result.run.task in ["binary", "count_regimes", "density_regimes"]:
         render_confusion_matrices(selected_result)
     else:
         render_regression_analysis(selected_result)
 
     st.divider()
 
-    render_cv_statistics_section(cv_statistics, selected_result.test_metrics.get(selected_metric, float("nan")))
+    if cv_statistics is not None:
+        test_score = selected_result._get_best_score("test")
+        render_cv_statistics_section(cv_statistics, test_score)
 
-    st.divider()
+        st.divider()
 
     render_hparam_space_section(selected_result, selected_metric)
 
     st.divider()
 
     # List all results at the end
-    st.header("📄 All Training Results")
-    st.dataframe(selected_result.results)
+    if selected_result.run.method_type == "HPOCV":
+        st.header("📄 All Cross-Validation Results")
+        st.dataframe(selected_result.run.cv_results)
+    elif selected_result.run.method_type == "AutoML":
+        st.header("📄 Model Leaderboard")
+        st.dataframe(selected_result.run.leaderboard)
 
     st.balloons()

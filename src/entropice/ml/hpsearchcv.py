@@ -79,13 +79,16 @@ class RunSettings:
         """
         return "torch" if self.model == "espa" else "cuda"
 
-    def build_pipeline(self, model_hpo_config: ModelHPOConfig) -> Pipeline:  # noqa: C901
+    @property
+    def hpo_config(self) -> ModelHPOConfig:
+        """Get the hyperparameter optimization configuration for the selected model and task."""
+        return get_model_hpo_config(self.model, self.task)
+
+    def build_pipeline(self, model_hpo_config: ModelHPOConfig) -> Pipeline:
         """Build a scikit-learn Pipeline based on the settings."""
         # Add a feature scaler / normalization step if specified, but assert that it's only used for non-Tree models
         if self.model in ["rf", "xgboost"]:
             assert self.scaler == "none", f"Scaler {self.scaler} is not viable with model {self.model}"
-        elif self.scaler == "none":
-            assert self.scaler != "none", f"No scaler specified for model {self.model}, which is not viable."
 
         match self.scaler:
             case "standard":
@@ -159,9 +162,9 @@ def _compute_metrics(y: SplittedArrays, y_pred: SplittedArrays, metrics: list[st
     m = []
     for metric in metrics:
         metric_fn = metric_functions[metric]
-        for split in ["train", "test", "combined"]:
+        for split in ["train", "test", "complete"]:
             value = metric_fn(getattr(y, split), getattr(y_pred, split))
-            m.append({"metric": metric, "split": split, "value": value})
+            m.append({"metric": metric, "split": split, "score": value})
     return pd.DataFrame(m)
 
 
@@ -174,9 +177,9 @@ def _compute_confusion_matrices(
         {
             "test": (("true_label", "predicted_label"), confusion_matrix(y.test, y_pred.test, labels=codes)),
             "train": (("true_label", "predicted_label"), confusion_matrix(y.train, y_pred.train, labels=codes)),
-            "combined": (
+            "complete": (
                 ("true_label", "predicted_label"),
-                confusion_matrix(y.combined, y_pred.combined, labels=codes),
+                confusion_matrix(y.complete, y_pred.complete, labels=codes),
             ),
         },
         coords={"true_label": labels, "predicted_label": labels},
@@ -235,9 +238,9 @@ def _compute_feature_importance(model: Model, best_estimator: Pipeline, training
     return feature_importances
 
 
-def _compute_shap_explanation(model: Model, best_estimator: Pipeline, training_data: TrainingSet) -> Explanation:
+def _compute_shap_explanation(model: Model, best_estimator: Pipeline, training_data: TrainingSet) -> Explanation:  # noqa: C901
     match model:
-        case "espa" | "knn" | "rf":  # CUML models do not yet work with TreeExplainer...
+        case "espa" | "knn":
             train_transformed = training_data.X.as_numpy().train
             if "scaler" in best_estimator.named_steps:
                 train_transformed = best_estimator.named_steps["scaler"].transform(train_transformed)
@@ -263,15 +266,23 @@ def _compute_shap_explanation(model: Model, best_estimator: Pipeline, training_d
                 feature_names=training_data.feature_names,
                 output_names=training_data.target_labels,
             )
+        case "rf":
+            masker = shap.maskers.Independent(data=training_data.X.as_numpy().train)
+            explainer = TreeExplainer(
+                best_estimator.named_steps["model"].as_sklearn(),
+                data=masker,
+                feature_names=training_data.feature_names,
+            )
         case "xgboost":
             explainer = TreeExplainer(best_estimator.named_steps["model"], feature_names=training_data.feature_names)
         case _:
             raise ValueError(f"Unknown model: {model}")
 
     samples = training_data.X.as_numpy().test
-    if len(samples) > 200:
+    nsamples = 2 * samples.shape[1] + 2048
+    if len(samples) > nsamples:
         rng = np.random.default_rng(seed=42)
-        sample_indices = rng.choice(len(samples), size=200, replace=False)
+        sample_indices = rng.choice(len(samples), size=nsamples, replace=False)
         samples = samples[sample_indices]
     if "scaler" in best_estimator.named_steps:
         samples = best_estimator.named_steps["scaler"].transform(samples)
@@ -314,7 +325,7 @@ def hpsearch_cv(
         task=settings.task, target=settings.target, device=settings.device
     )
 
-    model_hpo_config = get_model_hpo_config(settings.model, settings.task)
+    model_hpo_config = settings.hpo_config
     print(f"Using model: {settings.model} with parameters: {model_hpo_config.hp_config}")
 
     metrics, refit = get_metrics(settings.task)
@@ -324,8 +335,8 @@ def hpsearch_cv(
     print(f"Pipeline steps: {pipeline.named_steps}")
 
     hp_search = settings.build_search(pipeline, model_hpo_config, metrics, refit)
-    print(f"Starting hyperparameter search with {settings.n_iter} iterations...")
-    with stopwatch(f"RandomizedSearchCV fitting for {settings.n_iter} candidates"):
+    print(f"Starting hyperparameter search for {settings.model} with {settings.n_iter} iterations...")
+    with stopwatch(f"RandomizedSearchCV fitting of {settings.model} for {settings.n_iter} candidates"):
         fit_params = {f"model__{k}": v for k, v in model_hpo_config.fit_params.items()}
         hp_search.fit(
             training_data.X.train,
@@ -379,7 +390,6 @@ def hpsearch_cv(
         ),
         task=settings.task,
         target=settings.target,
-        training_set=training_data,
         model=best_estimator,
         model_type=settings.model,
         metrics=metrics,

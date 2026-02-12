@@ -53,12 +53,38 @@ def _collapse_to_dataframe(ds: xr.Dataset | xr.DataArray) -> pd.DataFrame:
     use_dummy = collapsed.shape[0] == 0
     if use_dummy:
         collapsed.loc[tuple(range(len(collapsed.index.names)))] = np.nan
-    pivcols = set(collapsed.index.names) - {"cell_ids"}
+    cols = cast(list[str], list(collapsed.index.names))
+    pivcols = sorted(set(cols) - {"cell_ids"})
     collapsed = collapsed.pivot_table(index="cell_ids", columns=pivcols)
     collapsed.columns = ["_".join(map(str, v)) for v in collapsed.columns]
     if use_dummy:
         collapsed = collapsed.dropna(how="all")
+    expected_cols = _get_expected_collapsed_columns(ds)
+    missing_cols = set(expected_cols) - set(collapsed.columns)
+    if missing_cols:
+        raise ValueError(
+            f"Collapsed dataframe is missing expected columns: {missing_cols=} {collapsed.columns=} {expected_cols=}"
+        )
     return collapsed
+
+
+def _get_expected_collapsed_columns(ds: xr.Dataset | xr.DataArray) -> list[str]:
+    dims = sorted(set(ds.dims) - {"cell_ids"})
+    dims_product = list(product(*[ds.coords[dim].to_numpy() for dim in dims]))
+    expected_cols = []
+    if isinstance(ds, xr.Dataset):
+        variables = list(ds.data_vars)
+        for var in variables:
+            for dims_values in dims_product:
+                agg = "_".join(dims_values)
+                expected_cols.append(f"{var}_{agg}")
+    else:
+        assert ds.name is not None, "DataArray must have a name to determine expected columns"
+        for dims_values in dims_product:
+            agg = "_".join(dims_values)
+            expected_cols.append(f"{ds.name}_{agg}")
+
+    return expected_cols
 
 
 def _cell_ids_hash(cell_ids: pd.Series) -> str:
@@ -130,8 +156,8 @@ class SplittedArrays[ArrayType: (torch.Tensor, np.ndarray, cp.ndarray)]:
     test: ArrayType
 
     @cached_property
-    def combined(self) -> ArrayType:
-        """Combined train and test arrays."""
+    def complete(self) -> ArrayType:
+        """Complete train and test arrays."""
         if isinstance(self.train, torch.Tensor) and isinstance(self.test, torch.Tensor):
             return torch.cat([self.train, self.test], dim=0)  # ty:ignore[invalid-return-type]
         elif isinstance(self.train, cp.ndarray) and isinstance(self.test, cp.ndarray):
@@ -272,7 +298,6 @@ class DatasetEnsemble:
     # ?: We can't use L2SourceDataset as types here because cyclopts can't handle Literals as dict keys
     dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
     variable_filters: dict[str, list[str]] = field(default_factory=dict)
-    add_lonlat: bool = True
 
     def __post_init__(self):
         # Validate filters
@@ -295,6 +320,10 @@ class DatasetEnsemble:
                         f"Invalid dimension filter for {dim=}: {values}"
                         " Dimension filter values must be a list with one or more entries."
                     )
+        if "Grid" in self.variable_filters.keys():
+            filtered = set(self.variable_filters["Grid"])
+            valid = {"x", "y", "cell_area", "land_area", "water_area", "land_ratio"}
+            assert len(filtered - valid) == 0
 
     def __hash__(self):
         return int(self.id(), 16)
@@ -320,12 +349,10 @@ class DatasetEnsemble:
     @cache
     def read_grid(self) -> gpd.GeoDataFrame:
         """Load the grid dataframe and enrich it with lat-lon information."""
-        columns_to_load = ["cell_id", "geometry", "cell_area", "land_area", "water_area", "land_ratio"]
-        # The name add_lonlat has legacy reasons and should be add_location
-        # If add_location is true, keep the x and y
-        # For future reworks: "lat" and "lon" are also available columns
-        if self.add_lonlat:
-            columns_to_load.extend(["x", "y"])
+        if "Grid" in self.variable_filters:
+            columns_to_load = self.variable_filters["Grid"] + ["cell_id", "geometry"]
+        else:
+            columns_to_load = ["cell_id", "geometry", "cell_area", "land_area", "water_area", "land_ratio", "x", "y"]
 
         # Reading the data takes for the largest grids ~1.7s
         gridfile = entropice.utils.paths.get_grid_file(self.grid, self.level)
@@ -468,7 +495,7 @@ class DatasetEnsemble:
             ds = unstack_era5_time(ds, era5_agg)
 
         # Apply the temporal mode
-        if isinstance(self.temporal_mode, int):
+        if isinstance(self.temporal_mode, int) and member != "ArcticDEM":
             ds = ds.sel(year=self.temporal_mode, drop=True)
 
         # Actually read data into memory

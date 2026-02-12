@@ -17,7 +17,7 @@ def render_regression_analysis(selected_result: TrainingResult):
     st.header("📊 Regression Analysis")
 
     # Check if this is a regression task
-    if selected_result.settings.task in ["binary", "count_regimes", "density_regimes"]:
+    if selected_result.run.task in ["binary", "count_regimes", "density_regimes"]:
         st.info("📈 Regression analysis is only available for regression tasks (count, density).")
         return
 
@@ -30,19 +30,18 @@ def render_regression_analysis(selected_result: TrainingResult):
     # Create DatasetEnsemble from settings
     with st.spinner("Loading training data to get true values..."):
         ensemble = DatasetEnsemble(
-            grid=selected_result.settings.grid,
-            level=selected_result.settings.level,
-            members=selected_result.settings.members,
-            temporal_mode=selected_result.settings.temporal_mode,
-            dimension_filters=selected_result.settings.dimension_filters,
-            variable_filters=selected_result.settings.variable_filters,
-            add_lonlat=selected_result.settings.add_lonlat,
+            grid=selected_result.run.dataset.grid,
+            level=selected_result.run.dataset.level,
+            members=selected_result.run.dataset.members,
+            temporal_mode=selected_result.run.dataset.temporal_mode,
+            dimension_filters=selected_result.run.dataset.dimension_filters,
+            variable_filters=selected_result.run.dataset.variable_filters,
         )
 
         # Create training set to get true values
         training_set = ensemble.create_training_set(
-            task=selected_result.settings.task,
-            target=selected_result.settings.target,
+            task=selected_result.run.task,
+            target=selected_result.run.target,
             device="cpu",
             cache_mode="read",
         )
@@ -59,7 +58,7 @@ def render_regression_analysis(selected_result: TrainingResult):
     merged = predictions_df.merge(true_values, on="cell_id", how="inner")
     merged["split"] = split_series.reindex(merged["cell_id"]).values
 
-    # Get train, test, and combined data
+    # Get train, test, and complete data
     train_data = merged[merged["split"] == "train"]
     test_data = merged[merged["split"] == "test"]
 
@@ -94,14 +93,14 @@ def render_regression_analysis(selected_result: TrainingResult):
         st.plotly_chart(fig_train, use_container_width=True)
 
     with cols[2]:
-        st.markdown("#### Combined")
+        st.markdown("#### Combplete")
         st.caption("Train + Test sets")
-        fig_combined = plot_regression_scatter(
+        fig_complete = plot_regression_scatter(
             merged["y"],
             merged["predicted"],
-            title="Combined",
+            title="Complete",
         )
-        st.plotly_chart(fig_combined, use_container_width=True)
+        st.plotly_chart(fig_complete, use_container_width=True)
 
     # Display residual plots
     st.subheader("Residual Analysis")
@@ -118,5 +117,5 @@ def render_regression_analysis(selected_result: TrainingResult):
         st.plotly_chart(fig_train_res, use_container_width=True)
 
     with cols[2]:
-        fig_combined_res = plot_residuals(merged["y"], merged["predicted"], title="Combined Residuals")
-        st.plotly_chart(fig_combined_res, use_container_width=True)
+        fig_complete_res = plot_residuals(merged["y"], merged["predicted"], title="Complete Residuals")
+        st.plotly_chart(fig_complete_res, use_container_width=True)

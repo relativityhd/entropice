@@ -7,6 +7,6 @@ This package contains modules for machine learning workflows:
 - inference: Batch prediction pipeline for trained classifiers
 """
 
-from . import dataset, inference, randomsearch
+from . import autogluon, dataset, hpsearchcv, inference
 
-__all__ = ["dataset", "inference", "randomsearch"]
+__all__ = ["autogluon", "dataset", "hpsearchcv", "inference", "inference"]

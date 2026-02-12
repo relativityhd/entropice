@@ -278,11 +278,11 @@ def load_all_default_dataset_statistics() -> dict[GridLevel, dict[TemporalMode, 
     dataset_stats: dict[GridLevel, dict[TemporalMode, DatasetStatistics]] = {}
     for grid_config in grid_configs:
         dataset_stats[grid_config.id] = {}
-        with stopwatch(f"Loading statistics for grid={grid_config.grid}, level={grid_config.level}"):
-            grid_gdf = entropice.spatial.grids.open(grid_config.grid, grid_config.level)  # Ensure grid is registered
-            total_cells = len(grid_gdf)
-            assert total_cells > 0, "Grid must contain at least one cell."
-            for temporal_mode in all_temporal_modes:
+        grid_gdf = entropice.spatial.grids.open(grid_config.grid, grid_config.level)  # Ensure grid is registered
+        total_cells = len(grid_gdf)
+        assert total_cells > 0, "Grid must contain at least one cell."
+        for temporal_mode in all_temporal_modes:
+            with stopwatch(f"Loading statistics for {grid_config.grid=}, {grid_config.level=}, {temporal_mode=}"):
                 e = DatasetEnsemble(grid=grid_config.grid, level=grid_config.level, temporal_mode=temporal_mode)
                 target_statistics = {}
                 for target in all_target_datasets:
@@ -437,23 +437,27 @@ class CVMetricStatistics:
     mean_cv_std: float | None
 
     @classmethod
-    def compute(cls, result: TrainingResult, metric: str) -> "CVMetricStatistics":
+    def compute(cls, result: TrainingResult, metric: str) -> "CVMetricStatistics | None":
         """Get cross-validation statistics for a metric."""
         score_col = f"mean_test_{metric}"
         std_col = f"std_test_{metric}"
 
-        if score_col not in result.results.columns:
+        cv_results = result.run.cv_results
+        if cv_results is None:
+            return None
+
+        if score_col not in cv_results.columns:
             raise ValueError(f"Metric {metric} not found in results.")
 
-        best_score = result.results[score_col].max()
-        mean_score = result.results[score_col].mean()
-        std_score = result.results[score_col].std()
-        worst_score = result.results[score_col].min()
-        median_score = result.results[score_col].median()
+        best_score = cv_results[score_col].max()
+        mean_score = cv_results[score_col].mean()
+        std_score = cv_results[score_col].std()
+        worst_score = cv_results[score_col].min()
+        median_score = cv_results[score_col].median()
 
         mean_cv_std = None
-        if std_col in result.results.columns:
-            mean_cv_std = result.results[std_col].mean()
+        if std_col in cv_results.columns:
+            mean_cv_std = cv_results[std_col].mean()
 
         return CVMetricStatistics(
             best_score=best_score,
@@ -477,10 +481,12 @@ class ParameterSpaceSummary:
     unique_values: int
 
     @classmethod
-    def compute(cls, result: TrainingResult, param_col: str) -> "ParameterSpaceSummary":
+    def compute(cls, result: TrainingResult, param_col: str) -> "ParameterSpaceSummary | None":
         """Get cross-validation statistics for a metric."""
+        if result.run.cv_results is None:
+            return None
         param_name = param_col.replace("param_", "")
-        param_values = result.results[param_col].dropna()
+        param_values = result.run.cv_results[param_col].dropna()
 
         if pd.api.types.is_numeric_dtype(param_values):
             return ParameterSpaceSummary(
@@ -511,14 +517,19 @@ class CVResultsStatistics:
     parameter_summary: list[ParameterSpaceSummary]
 
     @classmethod
-    def compute(cls, result: TrainingResult) -> "CVResultsStatistics":
+    def compute(cls, result: TrainingResult) -> "CVResultsStatistics | None":
         """Get cross-validation statistics for a metric."""
+        if result.run.cv_results is None:
+            return None
         metrics = result.available_metrics
         metric_stats: dict[str, CVMetricStatistics] = {}
         for metric in metrics:
-            metric_stats[metric] = CVMetricStatistics.compute(result, metric)
+            stats = CVMetricStatistics.compute(result, metric)
+            if stats is None:
+                continue
+            metric_stats[metric] = stats
 
-        param_cols = [col for col in result.results.columns if col.startswith("param_") and col != "params"]
+        param_cols = [col for col in result.run.cv_results.columns if col.startswith("param_") and col != "params"]
         summary_data = []
         for param_col in param_cols:
             summary_data.append(ParameterSpaceSummary.compute(result, param_col))

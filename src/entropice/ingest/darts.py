@@ -18,6 +18,7 @@ from entropice.spatial import grids
 from entropice.utils.paths import (
     DARTS_MLLABELS_DIR,
     DARTS_V1_DIR,
+    DARTS_V2_DIR,
     get_darts_file,
 )
 from entropice.utils.types import Grid
@@ -25,6 +26,8 @@ from entropice.utils.types import Grid
 traceback.install()
 pretty.install()
 
+darts_v2_l2_file = DARTS_V2_DIR / "all_prediction_segments_ensemble5.parquet"
+darts_v2_l2_cov_file = DARTS_V2_DIR / "all_prediction_extent_ensemble5.parquet"
 darts_v1_l2_file = DARTS_V1_DIR / "DARTS_NitzeEtAl_v1-2_features_2018-2023_level2.parquet"
 darts_v1_l2_cov_file = DARTS_V1_DIR / "DARTS_NitzeEtAl_v1-2_coverage_2018-2023_level2.parquet"
 darts_v1_corrections = DARTS_V1_DIR / "negative_correction.geojson"
@@ -132,6 +135,83 @@ def _process_rts_yearly_grid(
 
 
 @cli.command()
+def extract_darts_v2(grid: Grid, level: int):
+    """Extract RTS labels from DARTS-v2 Level-2 dataset.
+
+    Creates a Darts-v1 xarray Dataset on the specified grid and level.
+    The Dataset contains the following variables:
+    - count: Number of RTS in the cell
+    - area_km2: Total area of RTS in the cell (in km^2)
+    - covered_area_km2: Area of the cell covered by DARTS (in km^2)
+    - coverage: Fraction of the cell covered by DARTS
+    - density: Density of RTS area per covered area (area_km2 / covered_area_km2)
+    Since the DARTS-v1 Level-2 dataset contains yearly data, all variables are indexed by year as well.
+    Thus each variable has dimensions (cell_ids, year).
+
+    Args:
+        grid (Grid): The grid type to use.
+        level (int): The grid level to use.
+
+    """
+    with stopwatch("Load data"):
+        grid_gdf, cell_areas = _load_grid(grid, level)
+        darts_l2 = gpd.read_parquet(darts_v2_l2_file).to_crs(grid_gdf.crs)
+        darts_cov_l2 = gpd.read_parquet(darts_v2_l2_cov_file).to_crs(grid_gdf.crs)
+        # Need to filter small noise pixels (I do not know where they are coming from)
+        darts_cov_l2 = darts_cov_l2[darts_cov_l2.geometry.area > 1e9]
+
+    with stopwatch("Assign RTS to grid"):
+        grid_l2 = grid_gdf.overlay(darts_l2, how="intersection")
+        grid_cov_l2 = grid_gdf.overlay(darts_cov_l2, how="intersection")
+
+    darts = _process_rts_yearly_grid(grid_l2, grid_cov_l2, cell_areas)
+    darts = _convert_xdggs(darts, grid, level)
+    output_path = get_darts_file(grid, level, version="v2")
+    with stopwatch(f"Writing Darts v2 to {output_path}"):
+        darts.to_zarr(output_path, consolidated=False, mode="w")
+
+
+@cli.command()
+def extract_darts_v2_aggregated(grid: Grid, level: int):
+    """Extract RTS labels from DARTS-v2 Level-3 dataset.
+
+    Creates a Darts-v2 xarray Dataset on the specified grid and level.
+    The Dataset contains the following variables:
+    - count: Number of RTS in the cell
+    - area_km2: Total area of RTS in the cell (in km^2)
+    - covered_area_km2: Area of the cell covered by DARTS (in km^2)
+    - coverage: Fraction of the cell covered by DARTS
+    - density: Density of RTS area per covered area (area_km2 / covered_area_km2)
+    Since the DARTS-v2 Level-2 dataset contains yearly data, the data is dissolved then exploded to obtain Level-3 data.
+    Thus each variable has only the dimension (cell_ids).
+
+    Args:
+        grid (Grid): The grid type to use.
+        level (int): The grid level to use.
+
+    """
+    with stopwatch("Load data"):
+        grid_gdf, cell_areas = _load_grid(grid, level)
+        darts_l2 = gpd.read_parquet(darts_v2_l2_file).to_crs(grid_gdf.crs)
+        darts_cov_l2 = gpd.read_parquet(darts_v2_l2_cov_file).to_crs(grid_gdf.crs)
+        # Need to filter small noise pixels (I do not know where they are coming from)
+        darts_cov_l2 = darts_cov_l2[darts_cov_l2.geometry.area > 1e9]
+        # Remove overlapping labels by dissolving
+        darts_l2 = darts_l2[["geometry"]].dissolve().explode()
+        darts_cov_l2 = darts_cov_l2[["geometry"]].dissolve().explode()
+
+    with stopwatch("Extract RTS labels"):
+        grid_l3 = grid_gdf.overlay(darts_l2, how="intersection")
+        grid_cov_l3 = grid_gdf.overlay(darts_cov_l2, how="intersection")
+
+    darts = _process_rts_grid(grid_l3, grid_cov_l3, cell_areas)
+    darts = _convert_xdggs(darts, grid, level)
+    output_path = get_darts_file(grid, level, version="v2-l3")
+    with stopwatch(f"Writing Darts v2 l3 to {output_path}"):
+        darts.to_zarr(output_path, consolidated=False, mode="w")
+
+
+@cli.command()
 def extract_darts_v1(grid: Grid, level: int):
     """Extract RTS labels from DARTS-v1 Level-2 dataset.
 
@@ -176,7 +256,6 @@ def extract_darts_v1(grid: Grid, level: int):
         grid_cov_l2 = grid_gdf.overlay(darts_cov_l2.to_crs(grid_gdf.crs), how="intersection")
 
     darts = _process_rts_yearly_grid(grid_l2, grid_cov_l2, cell_areas)
-
     darts = _convert_xdggs(darts, grid, level)
     output_path = get_darts_file(grid, level, version="v1")
     with stopwatch(f"Writing Darts v1 to {output_path}"):
@@ -206,9 +285,17 @@ def extract_darts_v1_aggregated(grid: Grid, level: int):
         darts_l2 = gpd.read_parquet(darts_v1_l2_file)
         darts_cov_l2 = gpd.read_parquet(darts_v1_l2_cov_file)
         grid_gdf, cell_areas = _load_grid(grid, level)
+        corrections = gpd.read_file(darts_v1_corrections).to_crs(darts_l2.crs)
         # Remove overlapping labels by dissolving
         darts_l2 = darts_l2[["geometry"]].dissolve().explode()
         darts_cov_l2 = darts_cov_l2[["geometry"]].dissolve().explode()
+
+    with stopwatch("Apply corrections"):
+        # The correction file is just an area of sure negatives
+        # Thus, we first need to remove all RTS labels that intersect with the correction area,
+        darts_l2 = gpd.overlay(darts_l2, corrections, how="difference")
+        # then we need to add the correction area as coverage to the coverage file.
+        darts_cov_l2 = gpd.overlay(darts_cov_l2, corrections, how="union")
 
     with stopwatch("Extract RTS labels"):
         grid_l3 = grid_gdf.overlay(darts_l2.to_crs(grid_gdf.crs), how="intersection")

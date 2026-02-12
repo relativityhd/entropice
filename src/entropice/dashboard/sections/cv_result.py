@@ -19,25 +19,25 @@ def render_run_information(selected_result: TrainingResult, refit_metric):
     """
     st.header("📋 Run Information")
 
-    grid_config = GridConfig.from_grid_level(f"{selected_result.settings.grid}{selected_result.settings.level}")  # ty:ignore[invalid-argument-type]
+    grid_config = GridConfig.from_grid_level((selected_result.run.dataset.grid, selected_result.run.dataset.level))
 
     col1, col2, col3, col4, col5 = st.columns(5)
     with col1:
-        st.metric("Task", selected_result.settings.task.capitalize())
+        st.metric("Task", selected_result.run.task.capitalize())
     with col2:
-        st.metric("Target", selected_result.settings.target.capitalize())
+        st.metric("Target", selected_result.run.target.capitalize())
     with col3:
         st.metric("Grid", grid_config.display_name)
     with col4:
-        st.metric("Model", selected_result.settings.model.upper())
+        st.metric("Model", selected_result.run.model_type.upper())
     with col5:
-        st.metric("Trials", len(selected_result.results))
+        st.metric("Trials", selected_result.run.n_trials or "N/A")
 
     st.caption(f"**Refit Metric:** {format_metric_name(refit_metric)}")
 
 
 def _render_metrics(metrics: dict[str, float]):
-    """Render a set of metrics in a two-column layout.
+    """Render a set of metrics in a max-five-column layout.
 
     Args:
         metrics: Dictionary of metric names and their values.
@@ -57,20 +57,25 @@ def render_metrics_section(selected_result: TrainingResult):
         selected_result: The selected TrainingResult object.
 
     """
+    # Extract metrics for each split
+    test_metrics = selected_result.run.get_metrics_from_split("test")
+    train_metrics = selected_result.run.get_metrics_from_split("train")
+    complete_metrics = selected_result.run.get_metrics_from_split("complete")
+
     # Test
     st.header("🎯 Test Set Performance")
     st.caption("Performance metrics on the held-out test set (best model from hyperparameter search)")
-    _render_metrics(selected_result.test_metrics)
+    _render_metrics(test_metrics)
 
     # Train
     st.header("🏋️‍♂️ Training Set Performance")
     st.caption("Performance metrics on the training set (best model from hyperparameter search)")
-    _render_metrics(selected_result.train_metrics)
+    _render_metrics(train_metrics)
 
-    # Combined / All
+    # Complete / All
     st.header("🧮 Overall Performance")
     st.caption("Overall performance metrics combining training and test sets")
-    _render_metrics(selected_result.combined_metrics)
+    _render_metrics(complete_metrics)
 
 
 @st.fragment
@@ -84,7 +89,7 @@ def render_confusion_matrices(selected_result: TrainingResult):
     st.header("🎭 Confusion Matrices")
 
     # Check if this is a classification task
-    if selected_result.settings.task not in ["binary", "count_regimes", "density_regimes"]:
+    if selected_result.run.task not in ["binary", "count_regimes", "density_regimes"]:
         st.info(
             "📊 Confusion matrices are only available for classification tasks "
             "(binary, count_regimes, density_regimes)."
@@ -93,11 +98,11 @@ def render_confusion_matrices(selected_result: TrainingResult):
         return
 
     # Check if confusion matrix data is available
-    if selected_result.confusion_matrix is None:
+    if selected_result.run.confusion_matrix is None:
         st.warning("⚠️ No confusion matrix data found for this training result.")
         return
 
-    cm = selected_result.confusion_matrix
+    cm = selected_result.run.confusion_matrix
 
     # Add normalization selection
     st.subheader("Display Options")
@@ -131,11 +136,11 @@ def render_confusion_matrices(selected_result: TrainingResult):
         fig_train = plot_confusion_matrix(cm["train"], title="Training Set", normalize=normalize_mode)
         st.plotly_chart(fig_train, width="stretch")
     with cols[2]:
-        # Combined Confusion Matrix
-        st.subheader("Combined")
+        # Complete Confusion Matrix
+        st.subheader("Complete")
         st.caption("Train + Test sets")
-        fig_combined = plot_confusion_matrix(cm["combined"], title="Combined", normalize=normalize_mode)
-        st.plotly_chart(fig_combined, width="stretch")
+        fig_complete = plot_confusion_matrix(cm["complete"], title="Complete", normalize=normalize_mode)
+        st.plotly_chart(fig_complete, width="stretch")
 
 
 def render_cv_statistics_section(cv_stats: CVMetricStatistics, test_score: float):

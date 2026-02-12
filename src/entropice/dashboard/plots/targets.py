@@ -220,7 +220,7 @@ def _add_regression_subplot(
     train_values = z_values[dataset.split == "train"]
     test_values = z_values[dataset.split == "test"]
 
-    # Determine bin edges based on combined data
+    # Determine bin edges based on complete data
     all_values = pd.concat([train_values, test_values])
     # Use a reasonable number of bins
     n_bins = min(30, int(np.sqrt(len(all_values))))

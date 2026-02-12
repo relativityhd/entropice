@@ -1,3 +1,5 @@
+"""Training utilities for Entropice."""
+
 import pickle
 from dataclasses import asdict, dataclass
 from functools import cached_property
@@ -47,7 +49,7 @@ def move_data_to_device(data: ndarray, device: Literal["torch", "cuda", "cpu"]) 
 
 
 @dataclass
-class HPOCV:
+class HPOCV:  # noqa: D101
     method: HPSearch
     splitter: Splitter
     scaler: Scaler
@@ -55,13 +57,13 @@ class HPOCV:
     n_iter: int
     hpconfig: HPConfig
 
-    @property
-    def search_space(self):
+    @cached_property
+    def search_space(self):  # noqa: D102
         return get_search_space(self.hpconfig)
 
 
 @dataclass
-class AutoML:
+class AutoML:  # noqa: D101
     time_budget: int
     preset: str
     hpo: bool
@@ -80,7 +82,7 @@ class Training:
 
     f(dataset, method) -> (model, metrics)
 
-    Metrics refer to a simple dataframe in long format, with the columns: "metric", "split", "value".
+    Metrics refer to a simple dataframe in long format, with the columns: "metric", "split", "score".
     Split is either "train", "test" or "complete".
     """
 
@@ -89,12 +91,11 @@ class Training:
     method: HPOCV | AutoML
     task: Task
     target: TargetDataset
-    training_set: TrainingSet  # TODO: Store Training Set to improve loading time (?)
     model: Any
     model_type: Model
     metrics: pd.DataFrame
     feature_importance: pd.DataFrame
-    shap_explanation: Explanation
+    shap_explanation: Explanation | None
     predictions: gpd.GeoDataFrame
     confusion_matrix: xr.Dataset | None  # only for classification tasks
     cv_results: pd.DataFrame | None  # only for HPOCV
@@ -115,6 +116,31 @@ class Training:
         """Get the list of metric names from the metrics DataFrame."""
         return self.metrics["metric"].unique().tolist()
 
+    @cached_property
+    def training_set(self) -> TrainingSet:
+        """Get the training set for this training run."""
+        return self.dataset.create_training_set(self.task, self.target, device="cpu")
+
+    @property
+    def method_type(self) -> Literal["HPOCV", "AutoML"]:
+        """Get the type of method used in this training run."""
+        if isinstance(self.method, HPOCV):
+            return "HPOCV"
+        elif isinstance(self.method, AutoML):
+            return "AutoML"
+        else:
+            raise ValueError(f"Unknown method type: {type(self.method)}")
+
+    @property
+    def n_trials(self) -> int | None:
+        """Get the number of trials in the hyperparameter search, if applicable."""
+        if self.method_type == "HPOCV" and self.cv_results is not None:
+            return len(self.cv_results)
+        elif self.method_type == "AutoML" and self.leaderboard is not None:
+            return len(self.leaderboard)
+        else:
+            return None
+
     @property
     def get_state(self) -> xr.Dataset | pd.DataFrame | None:
         """Get the inner state of the trained model, if available."""
@@ -123,6 +149,10 @@ class Training:
         else:
             return None
 
+    def get_metrics_from_split(self, split: Literal["train", "test", "complete"]) -> dict[str, float]:
+        """Get a dictionary of metric names and values for the specified split."""
+        return self.metrics[self.metrics["split"] == split].set_index("metric")["score"].to_dict()  # ty:ignore[invalid-return-type]
+
     def save(self):
         """Save the training results to the specified path."""
         self.path.mkdir(parents=True, exist_ok=True)
@@ -130,7 +160,6 @@ class Training:
         model_file = self.path / "model.pkl"
         metrics_file = self.path / "metrics.parquet"
         feature_importance_file = self.path / "feature_importance.parquet"
-        explanations_file = self.path / "shap_explanation.pkl"
         predictions_file = self.path / "predictions.parquet"
         # Save config
         with open(config_file, "w") as f:
@@ -150,8 +179,12 @@ class Training:
         model_file.write_bytes(pickle.dumps(self.model))
         self.metrics.to_parquet(metrics_file)
         self.feature_importance.to_parquet(feature_importance_file)
-        explanations_file.write_bytes(pickle.dumps(self.shap_explanation))
         self.predictions.to_parquet(predictions_file)
+
+        # Save SHAP explanation if it exists
+        if self.shap_explanation is not None:
+            explanations_file = self.path / "shap_explanation.pkl"
+            explanations_file.write_bytes(pickle.dumps(self.shap_explanation))
 
         # Save the confusion matrix if it exists
         if self.confusion_matrix is not None:
@@ -168,13 +201,14 @@ class Training:
             self.leaderboard.to_parquet(leaderboard_file)
 
     @classmethod
-    def load(cls, path: Path, device: Literal["cpu", "cuda"] = "cpu") -> "Training":
+    def load(cls, path: Path) -> "Training":
         """Load a training run from the specified path."""
         config_file = path / "training_config.toml"
         model_file = path / "model.pkl"
         metrics_file = path / "metrics.parquet"
         feature_importance_file = path / "feature_importance.parquet"
         predictions_file = path / "predictions.parquet"
+        explanations_file = path / "shap_explanation.pkl"
         cm_file = path / "confusion_matrix.nc"
         cv_results_file = path / "search_results.parquet"
         leaderboard_file = path / "leaderboard.parquet"
@@ -188,7 +222,6 @@ class Training:
         model_type = config["model_type"]
 
         dataset = DatasetEnsemble(**config["dataset"])
-        training_set = dataset.create_training_set(task, target, device)
 
         method_type = config["method_type"]
         if method_type == "HPOCV":
@@ -202,8 +235,12 @@ class Training:
         model = pickle.loads(model_file.read_bytes())
         metrics = pd.read_parquet(metrics_file)
         feature_importance = pd.read_parquet(feature_importance_file)
-        shap_explanation = pickle.loads((path / "shap_explanation.pkl").read_bytes())
         predictions = gpd.read_parquet(predictions_file)
+
+        # Load SHAP explanation if it exists
+        shap_explanation = None
+        if explanations_file.exists():
+            shap_explanation = pickle.loads(explanations_file.read_bytes())
 
         # Load confusion matrix if it exists
         confusion_matrix = None
@@ -225,7 +262,6 @@ class Training:
             method=method,
             task=task,
             target=target,
-            training_set=training_set,
             model=model,
             model_type=model_type,
             metrics=metrics,

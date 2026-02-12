@@ -1,4 +1,6 @@
-from typing import cast
+"""Feature Importance Experiment."""
+
+from typing import Literal, cast
 
 import cyclopts
 from stopuhr import stopwatch
@@ -13,17 +15,19 @@ from entropice.utils.types import Grid, Model, TargetDataset, Task
 
 cli = cyclopts.App("entropice-feature-importance")
 
-EXPERIMENT_NAME = "feature_importance_era5-shoulder_arcticdem"
-# EXPERIMENT_NAME = "tobis-final-tests"
+DEV = False
+
+EXPERIMENT_NAME = "feature_importance_era5-shoulder_arcticdem-v2"
+if DEV:
+    EXPERIMENT_NAME = "tobis-final-tests"
 
 
 @cli.default
-def main(
-    grid: Grid,
-    target: TargetDataset,
-):
+def main(grid: Grid, target: TargetDataset, selection: Literal["none", "cluster", "univariate"] = "none"):
+    """Feature Importance Experiment."""
     levels = [3, 4, 5, 6] if grid == "hex" else [6, 7, 8, 9, 10]
-    levels = [3, 6] if grid == "hex" else [6, 10]
+    if DEV:
+        levels = [3, 6] if grid == "hex" else [6, 10]
     for level in levels:
         print(f"Running feature importance experiment for {grid} grid at level {level}...")
         dimension_filters = {"ArcticDEM": {"aggregations": ["median"]}}
@@ -38,9 +42,11 @@ def main(
 
             # AutoGluon
             time_limit = 30 * 60  # 30 minutes
-            # time_limit = 60
+            if DEV:
+                time_limit = 2 * 60  # 2 minutes
             presets = "extreme"
-            # presets = "medium"
+            if DEV:
+                presets = "medium"
             settings = AutoGluonRunSettings(
                 time_limit=time_limit,
                 presets=presets,
@@ -59,11 +65,12 @@ def main(
                 print(f"\nRunning HPOCV for model {model}...")
                 n_iter = {
                     "espa": 300,
-                    "xgboost": 100,
-                    "rf": 40,
-                    "knn": 20,
+                    "xgboost": 300,
+                    "rf": 100,  # RF is slow, so we reduce the number of iterations
+                    "knn": 40,  # kNN hpspace is small, so we reduce the number of iterations
                 }[model]
-                # n_iter = 3
+                if DEV:
+                    n_iter = 3
                 scaler = "standard" if model in ["espa", "knn"] else "none"
                 normalize = scaler != "none"
                 settings = HPOCVRunSettings(

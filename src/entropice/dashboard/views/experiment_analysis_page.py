@@ -12,7 +12,6 @@ from entropice.dashboard.sections.experiment_overview import (
 )
 from entropice.dashboard.utils.loaders import (
     create_experiment_summary_df,
-    load_experiment_autogluon_results,
     load_experiment_training_results,
 )
 
@@ -43,14 +42,13 @@ def render_experiment_analysis_page():
     # Load experiment results
     with st.spinner(f"Loading results for experiment: {selected_experiment}..."):
         training_results = load_experiment_training_results(selected_experiment)
-        autogluon_results = load_experiment_autogluon_results(selected_experiment)
 
-    if not training_results and not autogluon_results:
+    if not training_results:
         st.warning(f"No training results found in experiment: {selected_experiment}")
         st.stop()
 
     # Create summary DataFrame
-    summary_df = create_experiment_summary_df(training_results, autogluon_results)
+    summary_df = create_experiment_summary_df(training_results)
 
     # Get available metrics
     metric_columns = [col for col in summary_df.columns if col.startswith("test_")]
@@ -61,7 +59,7 @@ def render_experiment_analysis_page():
         st.stop()
 
     # Render analysis sections
-    render_experiment_overview(selected_experiment, training_results, autogluon_results, summary_df)
+    render_experiment_overview(selected_experiment, training_results, summary_df)
 
     st.divider()
 
@@ -73,7 +71,7 @@ def render_experiment_analysis_page():
 
     st.divider()
 
-    render_feature_importance_analysis(training_results, autogluon_results)
+    render_feature_importance_analysis(training_results)
 
     st.divider()
 

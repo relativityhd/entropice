@@ -413,13 +413,13 @@ def _render_aggregation_selection(
 
     col_btn1, col_btn2, col_btn3, _ = st.columns([1, 1, 1, 3])
     with col_btn1:
-        if st.button("✅ Select All", use_container_width=True):
+        if st.button("✅ Select All", width="content"):
             _set_all_aggregations(member_datasets, members_with_aggs, member_aggregations, selected=True)
     with col_btn2:
-        if st.button("📊 Median Only", use_container_width=True):
+        if st.button("📊 Median Only", width="content"):
             _set_median_only_aggregations(member_datasets, members_with_aggs, member_aggregations)
     with col_btn3:
-        if st.button("❌ Deselect All", use_container_width=True):
+        if st.button("❌ Deselect All", width="content"):
             _set_all_aggregations(member_datasets, members_with_aggs, member_aggregations, selected=False)
 
     # Render the form with checkboxes

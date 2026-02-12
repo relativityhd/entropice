@@ -34,7 +34,7 @@ def render_model_comparison(summary_df: pd.DataFrame, available_metrics: list[st
     }
 
     # Split selection
-    split = st.selectbox("Data Split", options=["test", "train", "combined"], index=0, key="model_split")
+    split = st.selectbox("Data Split", options=["test", "train", "complete"], index=0, key="model_split")
 
     # Get unique tasks
     unique_tasks = summary_df["task"].unique()

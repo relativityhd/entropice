@@ -39,7 +39,7 @@ def render_grid_level_analysis(summary_df: pd.DataFrame, available_metrics: list
     unique_tasks = summary_df["task"].unique()
 
     # Split selection
-    split = st.selectbox("Data Split", options=["test", "train", "combined"], index=0, key="grid_split")
+    split = st.selectbox("Data Split", options=["test", "train", "complete"], index=0, key="grid_split")
 
     # Create plots for each task
     for task in sorted(unique_tasks):

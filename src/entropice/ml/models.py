@@ -60,7 +60,13 @@ def get_search_space(hp_config: HPConfig) -> dict[str, list | rv_continuous_froz
             f"Unknown distribution type for {key}: {dist['distribution']}"
         )
         distfn = getattr(scipy.stats, dist["distribution"])
-        search_space[key] = distfn(dist["low"], dist["high"])
+        # Add edge-case for uniform distribution, as low-high is different there
+        # https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.uniform.html#scipy.stats.uniform
+        # Using the parameters loc and scale, one obtains the uniform distribution on [loc, loc + scale].
+        if dist["distribution"] == "uniform":
+            search_space[key] = distfn(loc=dist["low"], scale=dist["high"] - dist["low"])
+        else:
+            search_space[key] = distfn(dist["low"], dist["high"])
     return search_space
 
 
@@ -188,7 +194,7 @@ def get_model_hpo_config(model: str, task: Task, **model_kwargs) -> ModelHPOConf
             clf = RandomForestClassifier(split_criterion="entropy", **model_kwargs)
             return ModelHPOConfig(clf, rf_hpconfig)
         case ("rf", "regressor"):
-            reg = RandomForestRegressor(split_criterion="variance", **model_kwargs)
+            reg = RandomForestRegressor(split_criterion="poisson", **model_kwargs)
             return ModelHPOConfig(reg, rf_hpconfig)
         case ("knn", "classifier"):
             clf = KNeighborsClassifier(**model_kwargs)

@@ -49,7 +49,7 @@ def _compute_metrics_and_confusion_matrix(  # noqa: C901
     complete_scores = predictor.evaluate(complete_data, display=True, detailed_report=True)
     m = []
     cm = {}
-    for dataset, scores in zip(["train", "test", "complete"], [train_scores, test_scores, complete_scores]):
+    for split, scores in zip(["train", "test", "complete"], [train_scores, test_scores, complete_scores]):
         for metric, score in scores.items():
             if metric == "confusion_matrix":
                 score = cast(pd.DataFrame, score)
@@ -58,24 +58,24 @@ def _compute_metrics_and_confusion_matrix(  # noqa: C901
                     dims=("y_true", "y_pred"),
                     coords={"y_true": score.index.tolist(), "y_pred": score.columns.tolist()},
                 )
-                cm[dataset] = confusion_matrix
+                cm[split] = confusion_matrix
             elif metric == "classification_report":
                 score = cast(dict[str, dict[str, float]], score)
                 score.pop("accuracy")  # Accuracy is already included as a separate metric
                 macro_avg = score.pop("macro avg")
                 for macro_avg_metric, macro_avg_score in macro_avg.items():
                     metric_name = f"macro_avg_{macro_avg_metric}"
-                    m.append({"dataset": dataset, "metric": metric_name, "score": macro_avg_score})
+                    m.append({"split": split, "metric": metric_name, "score": macro_avg_score})
                 weighted_avg = score.pop("weighted avg")
                 for weighted_avg_metric, weighted_avg_score in weighted_avg.items():
                     metric_name = f"weighted_avg_{weighted_avg_metric}"
-                    m.append({"dataset": dataset, "metric": metric_name, "score": weighted_avg_score})
+                    m.append({"split": split, "metric": metric_name, "score": weighted_avg_score})
                 for class_name, class_scores in score.items():
                     class_name = class_name.replace(" ", "-")
                     for class_metric, class_score in class_scores.items():
-                        m.append({"dataset": dataset, "metric": f"{class_name}_{class_metric}", "score": class_score})
+                        m.append({"split": split, "metric": f"{class_name}_{class_metric}", "score": class_score})
             else:  # Scalar metric
-                m.append({"dataset": dataset, "metric": metric, "score": score})
+                m.append({"split": split, "metric": metric, "score": score})
     if len(cm) == 0:
         return pd.DataFrame(m), None
     elif len(cm) == 3:
@@ -100,8 +100,8 @@ def _compute_shap_explanation(
         output_names=target_labels,
     )
     samples = test_data.drop(columns=["label"])
-    if len(samples) > 200:
-        samples = samples.sample(n=200, random_state=42)
+    if len(samples) > 100:
+        samples = samples.sample(n=100, random_state=42)
     explanation = explainer(samples)
     return explanation
 
@@ -161,10 +161,12 @@ def train(
     feature_importance = predictor.feature_importance(test_data)
     metrics, confusion_matrix = _compute_metrics_and_confusion_matrix(predictor, train_data, test_data, complete_data)
 
-    with stopwatch("Explaining model predictions with SHAP..."):
-        explanation = _compute_shap_explanation(
-            predictor, train_data, test_data, training_data.feature_names, training_data.target_labels
-        )
+    # ?: GPU inference is not yet implemented in AutoGluon, hence SHAP computation takes ages for large model ensembles,
+    # as they are present in the higher quality presets. Disabling SHAP for now...
+    # with stopwatch("Explaining model predictions with SHAP..."):
+    #     explanation = _compute_shap_explanation(
+    #         predictor, train_data, test_data, training_data.feature_names, training_data.target_labels
+    #     )
 
     print("Predicting probabilities for all cells...")
     preds = predict_proba(dataset_ensemble, model=predictor, task=settings.task)
@@ -176,12 +178,11 @@ def train(
         method=AutoML(time_budget=settings.time_limit, preset=settings.presets, hpo=False),
         task=settings.task,
         target=settings.target,
-        training_set=training_data,
         model=predictor,
         model_type="autogluon",
         metrics=metrics,
         feature_importance=feature_importance,
-        shap_explanation=explanation,
+        shap_explanation=None,
         predictions=preds,
         confusion_matrix=confusion_matrix,
         cv_results=None,

@@ -34,7 +34,7 @@ def render_dataset_configuration_sidebar() -> DatasetEnsemble:
         # Grid selection
         grid_options = [gc.display_name for gc in grid_configs]
 
-        grid_level_combined = st.selectbox(
+        grid_level_complete = st.selectbox(
             "Grid Configuration",
             options=grid_options,
             index=0,
@@ -43,7 +43,7 @@ def render_dataset_configuration_sidebar() -> DatasetEnsemble:
         )
 
         # Find the selected grid config
-        selected_grid_config: GridConfig = next(gc for gc in grid_configs if gc.display_name == grid_level_combined)
+        selected_grid_config: GridConfig = next(gc for gc in grid_configs if gc.display_name == grid_level_complete)
 
         # Temporal mode selection
         temporal_mode = st.selectbox(

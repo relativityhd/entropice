@@ -3,24 +3,24 @@
 import json
 import pickle
 import subprocess
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import antimeridian
 import geopandas as gpd
 import pandas as pd
 import streamlit as st
-import toml
 import xarray as xr
 from shapely.geometry import shape
 
 import entropice.spatial.grids
 import entropice.utils.paths
 from entropice.dashboard.utils.formatters import TrainingResultDisplayInfo
-from entropice.ml.autogluon_training import AutoGluonTrainingSettings
 from entropice.ml.dataset import DatasetEnsemble, TrainingSet
-from entropice.ml.randomsearch import TrainingSettings
+from entropice.utils.training import Training
 from entropice.utils.types import GridConfig, TargetDataset, Task, all_target_datasets, all_tasks
 
 
@@ -39,12 +39,7 @@ class TrainingResult:
 
     path: Path
     experiment: str
-    settings: TrainingSettings
-    results: pd.DataFrame
-    train_metrics: dict[str, float]
-    test_metrics: dict[str, float]
-    combined_metrics: dict[str, float]
-    confusion_matrix: xr.Dataset | None
+    run: Training
     created_at: float
     available_metrics: list[str]
     files: list[Path]
@@ -52,52 +47,16 @@ class TrainingResult:
     @classmethod
     def from_path(cls, result_path: Path, experiment_name: str | None = None) -> "TrainingResult":
         """Load a TrainingResult from a given result directory path."""
-        result_file = result_path / "search_results.parquet"
-        preds_file = result_path / "predicted_probabilities.parquet"
-        settings_file = result_path / "search_settings.toml"
-        metrics_file = result_path / "metrics.toml"
-        confusion_matrix_file = result_path / "confusion_matrix.nc"
         all_files = list(result_path.iterdir())
-        if not result_file.exists():
-            raise FileNotFoundError(f"Missing results file in {result_path}")
-        if not settings_file.exists():
-            raise FileNotFoundError(f"Missing settings file in {result_path}")
-        if not preds_file.exists():
-            raise FileNotFoundError(f"Missing predictions file in {result_path}")
-        if not metrics_file.exists():
-            raise FileNotFoundError(f"Missing metrics file in {result_path}")
+        run = Training.load(result_path)
 
         created_at = result_path.stat().st_ctime
-        settings_dict = toml.load(settings_file)["settings"]
-
-        # Handle backward compatibility: add missing fields with defaults
-        if "classes" not in settings_dict:
-            settings_dict["classes"] = None
-        if "param_grid" not in settings_dict:
-            settings_dict["param_grid"] = {}
-        if "cv_splits" not in settings_dict:
-            settings_dict["cv_splits"] = 5
-        if "metrics" not in settings_dict:
-            settings_dict["metrics"] = []
-
-        settings = TrainingSettings(**settings_dict)
-        results = pd.read_parquet(result_file)
-        metrics = toml.load(metrics_file)
-        if not confusion_matrix_file.exists():
-            confusion_matrix = None
-        else:
-            confusion_matrix = xr.open_dataset(confusion_matrix_file, engine="h5netcdf")
-        available_metrics = [col.replace("mean_test_", "") for col in results.columns if col.startswith("mean_test_")]
+        available_metrics = [str(v) for v in run.metrics["metric"].unique()]
 
         return cls(
             path=result_path,
             experiment=experiment_name or "N/A",
-            settings=settings,
-            results=results,
-            train_metrics=metrics["train_metrics"],
-            test_metrics=metrics["test_metrics"],
-            combined_metrics=metrics["combined_metrics"],
-            confusion_matrix=confusion_matrix,
+            run=run,
             created_at=created_at,
             available_metrics=available_metrics,
             files=all_files,
@@ -107,11 +66,11 @@ class TrainingResult:
     def display_info(self) -> TrainingResultDisplayInfo:
         """Get display information for the training result."""
         return TrainingResultDisplayInfo(
-            task=self.settings.task,
-            target=self.settings.target,
-            model=self.settings.model,
-            grid=self.settings.grid,
-            level=self.settings.level,
+            task=self.run.task,
+            target=self.run.target,
+            model=self.run.model_type,
+            grid=self.run.dataset.grid,
+            level=self.run.dataset.level,
             timestamp=datetime.fromtimestamp(self.created_at),
         )
 
@@ -155,18 +114,21 @@ class TrainingResult:
             st.error(f"Error loading predictions: {e}")
             return None
 
-    def get_metric_dataframe(self) -> pd.DataFrame | None:
+    def get_cv_results_dataframe(self) -> pd.DataFrame | None:
         """Get a DataFrame of available metrics for this training result."""
-        metric_cols = [col for col in self.results.columns if col.startswith("mean_test_")]
+        results = self.run.cv_results
+        if results is None:
+            return None
+        metric_cols = [col for col in results.columns if col.startswith("mean_test_")]
         if not metric_cols:
             return None
         metric_data = []
         for col in metric_cols:
             metric_name = col.replace("mean_test_", "").replace("neg_", "").title()
-            metrics = self.results[col]
+            metrics = results[col]
             # Check if the metric is negative
             if col.startswith("mean_test_neg_"):
-                task_multiplier = 1 if self.settings.task != "density" else 100
+                task_multiplier = 1 if self.run.task != "density" else 100
                 task_multiplier *= -1
                 metrics = metrics * task_multiplier
 
@@ -184,13 +146,23 @@ class TrainingResult:
 
     def _get_best_metric_name(self) -> str:
         """Get the primary metric name for a given task."""
-        match self.settings.task:
+        match self.run.task:
             case "binary":
                 return "f1"
             case "count_regimes" | "density_regimes":
                 return "f1_weighted"
             case _:  # regression tasks
                 return "r2"
+
+    def _get_best_score(self, split: Literal["train", "test", "complete"]) -> float:
+        """Get the best score for the primary metric on a given split."""
+        metric = self._get_best_metric_name()
+        scores = self.run.metrics[(self.run.metrics["metric"] == metric) & (self.run.metrics["split"] == split)]
+        # Should leave a single row
+        assert len(scores) == 1, (
+            f"Expected exactly one score for metric {metric} and split {split}, but found {len(scores)}: {scores}"
+        )
+        return float(scores["score"].iloc[0])
 
     @staticmethod
     def to_dataframe(training_results: list["TrainingResult"]) -> pd.DataFrame:
@@ -199,6 +171,8 @@ class TrainingResult:
         for tr in training_results:
             info = tr.display_info
             best_metric_name = tr._get_best_metric_name()
+            best_train_score = tr._get_best_score("train")
+            best_test_score = tr._get_best_score("test")
 
             record = {
                 "Experiment": tr.experiment if tr.experiment else "N/A",
@@ -208,9 +182,9 @@ class TrainingResult:
                 "Grid": GridConfig.from_grid_level((info.grid, info.level)).display_name,
                 "Created At": info.timestamp.strftime("%Y-%m-%d %H:%M"),
                 "Score-Metric": best_metric_name.title(),
-                "Best Models Score (Train-Set)": tr.train_metrics.get(best_metric_name),
-                "Best Models Score (Test-Set)": tr.test_metrics.get(best_metric_name),
-                "Trials": len(tr.results),
+                "Best Models Score (Train-Set)": best_train_score,
+                "Best Models Score (Test-Set)": best_test_score,
+                "Trials": tr.run.n_trials or "N/A",
                 "Path": str(tr.path.name),
             }
             records.append(record)
@@ -219,11 +193,15 @@ class TrainingResult:
     @staticmethod
     def calculate_inference_maps(training_results: list["TrainingResult"]) -> gpd.GeoDataFrame:
         """Calculate the mean and standard deviation of inference maps across multiple training results."""
-        assert len({tr.settings.grid for tr in training_results}) == 1, "All training results must have the same grid"
-        assert len({tr.settings.level for tr in training_results}) == 1, "All training results must have the same level"
+        assert len({tr.run.dataset.grid for tr in training_results}) == 1, (
+            "All training results must have the same grid"
+        )
+        assert len({tr.run.dataset.level for tr in training_results}) == 1, (
+            "All training results must have the same level"
+        )
 
-        grid = training_results[0].settings.grid
-        level = training_results[0].settings.level
+        grid = training_results[0].run.dataset.grid
+        level = training_results[0].run.dataset.level
         gridfile = entropice.utils.paths.get_grid_file(grid, level)
         cells = gpd.read_parquet(gridfile, columns=["cell_id", "geometry"])
         if grid == "hex":
@@ -232,11 +210,9 @@ class TrainingResult:
 
         vals = []
         for tr in training_results:
-            preds_file = tr.path / "predicted_probabilities.parquet"
-            if not preds_file.exists():
-                continue
-            preds = pd.read_parquet(preds_file, columns=["cell_id", "predicted"]).set_index("cell_id")
+            preds = tr.run.predictions.set_index("cell_id")[["predicted"]]
             if preds["predicted"].dtype == "category":
+                # We can do this because the categories are ordered
                 preds["predicted"] = preds["predicted"].cat.codes
             vals.append(preds)
         all_preds = pd.concat(vals, axis=1)
@@ -256,9 +232,6 @@ def load_all_training_results() -> list[TrainingResult]:
     incomplete_results: list[tuple[Path, Exception]] = []
     for result_path in results_dir.iterdir():
         if not result_path.is_dir():
-            continue
-        # Skip AutoGluon results directory
-        if "autogluon" in result_path.name.lower():
             continue
         try:
             training_result = TrainingResult.from_path(result_path)
@@ -288,155 +261,10 @@ def load_all_training_results() -> list[TrainingResult]:
     return training_results
 
 
-@dataclass
-class AutogluonTrainingResult:
-    """Wrapper for training result data and metadata."""
-
-    path: Path
-    experiment: str
-    settings: AutoGluonTrainingSettings
-    test_metrics: dict[str, float | dict | pd.DataFrame]
-    leaderboard: pd.DataFrame
-    feature_importance: pd.DataFrame | None
-    created_at: float
-    files: list[Path]
-
-    @classmethod
-    def from_path(cls, result_path: Path, experiment_name: str | None = None) -> "AutogluonTrainingResult":
-        """Load an AutogluonTrainingResult from a given result directory path."""
-        settings_file = result_path / "training_settings.toml"
-        metrics_file = result_path / "test_metrics.pickle"
-        leaderboard_file = result_path / "leaderboard.parquet"
-        feature_importance_file = result_path / "feature_importance.parquet"
-        all_files = list(result_path.iterdir())
-        if not settings_file.exists():
-            raise FileNotFoundError(f"Missing settings file in {result_path}")
-        if not metrics_file.exists():
-            raise FileNotFoundError(f"Missing metrics file in {result_path}")
-        if not leaderboard_file.exists():
-            raise FileNotFoundError(f"Missing leaderboard file in {result_path}")
-
-        created_at = result_path.stat().st_ctime
-        settings_dict = toml.load(settings_file)["settings"]
-        settings = AutoGluonTrainingSettings(**settings_dict)
-        with open(metrics_file, "rb") as f:
-            metrics = pickle.load(f)
-        leaderboard = pd.read_parquet(leaderboard_file)
-
-        if feature_importance_file.exists():
-            feature_importance = pd.read_parquet(feature_importance_file)
-        else:
-            feature_importance = None
-
-        return cls(
-            path=result_path,
-            experiment=experiment_name or "N/A",
-            settings=settings,
-            test_metrics=metrics,
-            leaderboard=leaderboard,
-            feature_importance=feature_importance,
-            created_at=created_at,
-            files=all_files,
-        )
-
-    @property
-    def test_confusion_matrix(self) -> pd.DataFrame | None:
-        """Get the test confusion matrix."""
-        if "confusion_matrix" not in self.test_metrics:
-            return None
-        assert isinstance(self.test_metrics["confusion_matrix"], pd.DataFrame)
-        return self.test_metrics["confusion_matrix"]
-
-    @property
-    def display_info(self) -> TrainingResultDisplayInfo:
-        """Get display information for the training result."""
-        return TrainingResultDisplayInfo(
-            task=self.settings.task,
-            target=self.settings.target,
-            model="autogluon",
-            grid=self.settings.grid,
-            level=self.settings.level,
-            timestamp=datetime.fromtimestamp(self.created_at),
-        )
-
-    def _get_best_metric_name(self) -> str:
-        """Get the primary metric name for a given task."""
-        match self.settings.task:
-            case "binary":
-                return "f1"
-            case "count_regimes" | "density_regimes":
-                return "f1_weighted"
-            case _:  # regression tasks
-                return "root_mean_squared_error"
-
-    @staticmethod
-    def to_dataframe(training_results: list["AutogluonTrainingResult"]) -> pd.DataFrame:
-        """Convert a list of AutogluonTrainingResult objects to a DataFrame for display."""
-        records = []
-        for tr in training_results:
-            info = tr.display_info
-            best_metric_name = tr._get_best_metric_name()
-
-            record = {
-                "Experiment": tr.experiment if tr.experiment else "N/A",
-                "Task": info.task,
-                "Target": info.target,
-                "Model": info.model,
-                "Grid": GridConfig.from_grid_level((info.grid, info.level)).display_name,
-                "Created At": info.timestamp.strftime("%Y-%m-%d %H:%M"),
-                "Score-Metric": best_metric_name.title(),
-                "Best Models Score (Test-Set)": tr.test_metrics.get(best_metric_name),
-                "Path": str(tr.path.name),
-            }
-            records.append(record)
-        return pd.DataFrame.from_records(records)
-
-
-@st.cache_data(ttl=300)  # Cache for 5 minutes
-def load_all_autogluon_training_results() -> list[AutogluonTrainingResult]:
-    """Load all training results from the results directory."""
-    results_dir = entropice.utils.paths.RESULTS_DIR
-    training_results: list[AutogluonTrainingResult] = []
-    incomplete_results: list[tuple[Path, Exception]] = []
-    for result_path in results_dir.iterdir():
-        if not result_path.is_dir():
-            continue
-        # Skip AutoGluon results directory
-        if "autogluon" not in result_path.name.lower():
-            continue
-        try:
-            training_result = AutogluonTrainingResult.from_path(result_path)
-            training_results.append(training_result)
-        except FileNotFoundError as e:
-            is_experiment_dir = False
-            for experiment_path in result_path.iterdir():
-                if not experiment_path.is_dir():
-                    continue
-                try:
-                    experiment_name = experiment_path.parent.name
-                    training_result = AutogluonTrainingResult.from_path(experiment_path, experiment_name)
-                    training_results.append(training_result)
-                    is_experiment_dir = True
-                except FileNotFoundError as e2:
-                    incomplete_results.append((experiment_path, e2))
-            if not is_experiment_dir:
-                incomplete_results.append((result_path, e))
-
-    if len(incomplete_results) > 0:
-        st.warning(
-            f"Found {len(incomplete_results)} incomplete autogluon training results that were skipped:\n - "
-            + "\n - ".join(f"{p}: {e}" for p, e in incomplete_results)
-        )
-    # Sort by creation time (most recent first)
-    training_results.sort(key=lambda tr: tr.created_at, reverse=True)
-    return training_results
-
-
 def load_training_sets(ensemble: DatasetEnsemble) -> dict[TargetDataset, dict[Task, TrainingSet]]:
     """Load training sets for all target-task combinations in the ensemble."""
-    train_data_dict: dict[TargetDataset, dict[Task, TrainingSet]] = {}
+    train_data_dict: dict[TargetDataset, dict[Task, TrainingSet]] = defaultdict(dict)
     for target in all_target_datasets:
-        train_data_dict[target] = {}
         for task in all_tasks:
             train_data_dict[target][task] = ensemble.create_training_set(target=target, task=task)
     return train_data_dict
@@ -490,10 +318,6 @@ def load_experiment_training_results(experiment_name: str) -> list[TrainingResul
     for result_path in experiment_dir.iterdir():
         if not result_path.is_dir():
             continue
-        # Skip AutoGluon results
-        if "autogluon" in result_path.name.lower():
-            continue
-
         try:
             training_result = TrainingResult.from_path(result_path, experiment_name)
             training_results.append(training_result)
@@ -505,47 +329,11 @@ def load_experiment_training_results(experiment_name: str) -> list[TrainingResul
     return training_results
 
 
-def load_experiment_autogluon_results(experiment_name: str) -> list[AutogluonTrainingResult]:
-    """Load all AutoGluon training results for a specific experiment.
-
-    Args:
-        experiment_name: Name of the experiment directory
-
-    Returns:
-        List of AutogluonTrainingResult objects for the experiment
-
-    """
-    experiment_dir = entropice.utils.paths.RESULTS_DIR / experiment_name
-    if not experiment_dir.exists():
-        return []
-
-    training_results: list[AutogluonTrainingResult] = []
-    for result_path in experiment_dir.iterdir():
-        if not result_path.is_dir():
-            continue
-        # Only include AutoGluon results
-        if "autogluon" not in result_path.name.lower():
-            continue
-
-        try:
-            training_result = AutogluonTrainingResult.from_path(result_path, experiment_name)
-            training_results.append(training_result)
-        except FileNotFoundError:
-            pass  # Skip incomplete results
-
-    # Sort by creation time (most recent first)
-    training_results.sort(key=lambda tr: tr.created_at, reverse=True)
-    return training_results
-
-
-def create_experiment_summary_df(
-    training_results: list[TrainingResult], autogluon_results: list[AutogluonTrainingResult]
-) -> pd.DataFrame:
+def create_experiment_summary_df(training_results: list[TrainingResult]) -> pd.DataFrame:
     """Create a summary DataFrame for all results in an experiment.
 
     Args:
         training_results: List of TrainingResult objects
-        autogluon_results: List of AutogluonTrainingResult objects
 
     Returns:
         DataFrame with summary statistics for the experiment
@@ -566,55 +354,26 @@ def create_experiment_summary_df(
             "grid": info.grid,
             "level": info.level,
             "grid_level": f"{info.grid}_{info.level}",
-            "train_score": tr.train_metrics.get(best_metric_name, float("nan")),
-            "test_score": tr.test_metrics.get(best_metric_name, float("nan")),
-            "combined_score": tr.combined_metrics.get(best_metric_name, float("nan")),
+            "train_score": tr._get_best_score("train"),
+            "test_score": tr._get_best_score("test"),
+            "complete_score": tr._get_best_score("complete"),
             "best_metric": best_metric_name,
-            "n_trials": len(tr.results),
+            "n_trials": tr.run.n_trials or "N/A",
             "created_at": tr.created_at,
             "path": tr.path,
         }
 
         # Add all train metrics
-        for metric, value in tr.train_metrics.items():
+        for metric, value in tr.run.get_metrics_from_split("train").items():
             record[f"train_{metric}"] = value
 
         # Add all test metrics
-        for metric, value in tr.test_metrics.items():
+        for metric, value in tr.run.get_metrics_from_split("test").items():
             record[f"test_{metric}"] = value
 
-        # Add all combined metrics
-        for metric, value in tr.combined_metrics.items():
-            record[f"combined_{metric}"] = value
-
-        records.append(record)
-
-    # Add AutoGluon results
-    for ag in autogluon_results:
-        info = ag.display_info
-        best_metric_name = ag._get_best_metric_name()
-
-        record = {
-            "method": "AutoGluon",
-            "task": info.task,
-            "target": info.target,
-            "model": "ensemble",  # AutoGluon is an ensemble
-            "grid": info.grid,
-            "level": info.level,
-            "grid_level": f"{info.grid}_{info.level}",
-            "train_score": float("nan"),  # AutoGluon doesn't separate train scores
-            "test_score": ag.test_metrics.get(best_metric_name, float("nan")),
-            "combined_score": float("nan"),
-            "best_metric": best_metric_name,
-            "n_trials": len(ag.leaderboard),
-            "created_at": ag.created_at,
-            "path": ag.path,
-        }
-
-        # Add test metrics
-        for metric, value in ag.test_metrics.items():
-            if isinstance(value, (int, float)):
-                record[f"test_{metric}"] = value
+        # Add all complete metrics
+        for metric, value in tr.run.get_metrics_from_split("complete").items():
+            record[f"complete_{metric}"] = value
 
         records.append(record)
 

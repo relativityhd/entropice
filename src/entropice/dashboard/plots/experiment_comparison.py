@@ -24,7 +24,7 @@ def create_grid_level_comparison_plot(
     Args:
         results_df: DataFrame with experiment results including grid, level, model, and metrics
         metric: Metric to compare (e.g., 'f1', 'accuracy', 'r2')
-        split: Data split to show ('train', 'test', or 'combined')
+        split: Data split to show ('train', 'test', or 'complete')
 
     Returns:
         Plotly figure showing performance across grid levels
@@ -82,7 +82,7 @@ def create_grid_level_comparison_plot(
         "autogluon": "star",
     }
 
-    # Add a combined column for hover information
+    # Add a complete column for hover information
     results_df["model_display"] = results_df["model"].str.upper()
 
     # Create box plot without individual points first
