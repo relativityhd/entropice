@@ -7,7 +7,3 @@ This package contains modules for spatial data processing and grid-based operati
 - watermask: Ocean masking utilities
 - xvec: Extended vector operations for xarray
 """
-
-from . import aggregators, grids, watermask, xvec
-
-__all__ = ["aggregators", "grids", "watermask", "xvec"]

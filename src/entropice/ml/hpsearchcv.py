@@ -266,6 +266,7 @@ def _compute_shap_explanation(model: Model, best_estimator: Pipeline, training_d
                 feature_names=training_data.feature_names,
                 output_names=training_data.target_labels,
             )
+            explain_kwargs = {}
         case "rf":
             masker = shap.maskers.Independent(data=training_data.X.as_numpy().train)
             explainer = TreeExplainer(
@@ -273,8 +274,10 @@ def _compute_shap_explanation(model: Model, best_estimator: Pipeline, training_d
                 data=masker,
                 feature_names=training_data.feature_names,
             )
+            explain_kwargs = {"check_additivity": False}  # Additivity does not hold for RF, see
         case "xgboost":
             explainer = TreeExplainer(best_estimator.named_steps["model"], feature_names=training_data.feature_names)
+            explain_kwargs = {"check_additivity": False}  # Additivity does not hold for XGBoost, see
         case _:
             raise ValueError(f"Unknown model: {model}")
 
@@ -288,7 +291,7 @@ def _compute_shap_explanation(model: Model, best_estimator: Pipeline, training_d
         samples = best_estimator.named_steps["scaler"].transform(samples)
     if "normalizer" in best_estimator.named_steps:
         samples = best_estimator.named_steps["normalizer"].transform(samples)
-    explanation = explainer(samples)
+    explanation = explainer(samples, **explain_kwargs)
     return explanation
 
 

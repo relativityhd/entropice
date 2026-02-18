@@ -298,6 +298,7 @@ class DatasetEnsemble:
     # ?: We can't use L2SourceDataset as types here because cyclopts can't handle Literals as dict keys
     dimension_filters: dict[str, dict[str, list]] = field(default_factory=dict)
     variable_filters: dict[str, list[str]] = field(default_factory=dict)
+    post_merge_filters: list[str] | None = None
 
     def __post_init__(self):
         # Validate filters
@@ -325,6 +326,15 @@ class DatasetEnsemble:
             valid = {"x", "y", "cell_area", "land_area", "water_area", "land_ratio"}
             assert len(filtered - valid) == 0
 
+        if self.post_merge_filters is not None:
+            assert len(self.post_merge_filters) >= 1, "Post-merge filters must be a list with one or more entries."
+            assert "geometry" not in self.post_merge_filters, "Filtering on 'geometry' is not supported."
+            assert "cell_id" not in self.post_merge_filters, "Filtering on 'cell_id' is not supported."
+            print(
+                "Warning: Post-merge filters are not checked for validity!"
+                " Please ensure that they are valid columns in the final merged dataset."
+            )
+
     def __hash__(self):
         return int(self.id(), 16)
 
@@ -349,10 +359,20 @@ class DatasetEnsemble:
     @cache
     def read_grid(self) -> gpd.GeoDataFrame:
         """Load the grid dataframe and enrich it with lat-lon information."""
+        # Define required columns that must always be included
+        required_columns = ["cell_id", "geometry"]
+
+        # Determine columns to load based on variable filters
         if "Grid" in self.variable_filters:
-            columns_to_load = self.variable_filters["Grid"] + ["cell_id", "geometry"]
+            columns_to_load = list(set(self.variable_filters["Grid"] + required_columns))
         else:
-            columns_to_load = ["cell_id", "geometry", "cell_area", "land_area", "water_area", "land_ratio", "x", "y"]
+            default_grid_columns = ["cell_area", "land_area", "water_area", "land_ratio", "x", "y"]
+            columns_to_load = required_columns + default_grid_columns
+
+        # Apply post-merge filters if specified
+        if self.post_merge_filters is not None:
+            allowed_columns = set(self.post_merge_filters + required_columns)
+            columns_to_load = list(set(columns_to_load) & allowed_columns)
 
         # Reading the data takes for the largest grids ~1.7s
         gridfile = entropice.utils.paths.get_grid_file(self.grid, self.level)
@@ -557,6 +577,10 @@ class DatasetEnsemble:
                     raise NotImplementedError(f"Member {member} not implemented.")
         with stopwatch("Joining datasets"):
             dataset = dataset.join(member_dfs)
+
+        if self.post_merge_filters is not None:
+            dataset = dataset[list(set(self.post_merge_filters) & set(dataset.columns))]
+
         print(f"Prepared dataset with {len(dataset)} samples and {len(dataset.columns)} features.")
 
         if cache_mode in ["read", "overwrite"]:

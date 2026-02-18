@@ -1,8 +1,15 @@
 """Inference page: Visualization of model inference results across the study region."""
 
+import geopandas as gpd
 import streamlit as st
 from stopuhr import stopwatch
 
+import entropice.utils.paths
+from entropice.dashboard.sections.inference import (
+    render_inference_map_section,
+    render_prediction_distribution_section,
+    render_prediction_statistics_section,
+)
 from entropice.dashboard.utils.loaders import TrainingResult, load_all_training_results
 
 
@@ -77,15 +84,27 @@ def render_inference_page():
     # Main content area
     # Load predictions
     with st.spinner("Loading inference results..."):
-        # Columns: Index(['cell_id', 'predicted', 'geometry'], dtype='object')
+        # Columns: ['cell_id', 'predicted', 'geometry']
         predictions_gdf = selected_result.run.predictions
         task = selected_result.run.task
+        # Reading the data takes for the largest grids ~1.7s
+        gridfile = entropice.utils.paths.get_grid_file(
+            selected_result.run.dataset.grid, selected_result.run.dataset.level
+        )
+        grid_gdf = gpd.read_parquet(gridfile, columns=["cell_id", "land_area", "geometry"])
 
-    # TODO: Implement the sections
-    # Map, optionally 3D
-    # Some statistics about the predictions
-    # Class Distribution for classification tasks
-    # Distribution of predicted values for regression tasks
+    # Section 1: Spatial Map
+    render_inference_map_section(predictions_gdf, task)
 
-    st.balloons()
+    st.divider()
+
+    # Section 2: Prediction Statistics
+    render_prediction_statistics_section(predictions_gdf, task, grid_gdf)
+
+    st.divider()
+
+    # Section 3: Distribution Analysis
+    render_prediction_distribution_section(predictions_gdf, task)
+
+    st.success("✅ Inference visualization complete!")
     stopwatch.summary()

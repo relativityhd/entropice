@@ -15,7 +15,7 @@ from entropice.utils.types import Grid, Model, TargetDataset, Task
 
 cli = cyclopts.App("entropice-feature-importance")
 
-EXPERIMENT_NAME = "feature_importance_era5-shoulder_arcticdem-v2"
+EXPERIMENT_NAME = "feature_importance_alphaearth"
 
 
 @cli.default

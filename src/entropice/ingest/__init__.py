@@ -8,7 +8,3 @@ external sources into the Entropice system:
 - arcticdem: Terrain data from ArcticDEM
 - alphaearth: Satellite image embeddings from AlphaEarth/Google Earth Engine
 """
-
-from . import alphaearth, arcticdem, darts, era5
-
-__all__ = ["alphaearth", "arcticdem", "darts", "era5"]

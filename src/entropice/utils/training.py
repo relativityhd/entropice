@@ -149,9 +149,44 @@ class Training:
         else:
             return None
 
+    def to_record(self) -> dict[str, Any]:
+        """Convert the training run to a dictionary record for easy creation of DataFrames."""
+        train_metrics = {f"train_{k}": v for k, v in self.get_metrics_from_split("train").items()}
+        test_metrics = {f"test_{k}": v for k, v in self.get_metrics_from_split("test").items()}
+        complete_metrics = {f"complete_{k}": v for k, v in self.get_metrics_from_split("complete").items()}
+        return {
+            "path": self.path,
+            "dataset": f"{self.dataset.grid}-{self.dataset.level}{self.dataset.members}",
+            "grid": self.dataset.grid,
+            "level": self.dataset.level,
+            "members": self.dataset.members,
+            "method": type(self.method).__name__,
+            "task": self.task,
+            "target": self.target,
+            "model_type": self.model_type,
+            "run": self,
+            **train_metrics,
+            **test_metrics,
+            **complete_metrics,
+        }
+
     def get_metrics_from_split(self, split: Literal["train", "test", "complete"]) -> dict[str, float]:
         """Get a dictionary of metric names and values for the specified split."""
-        return self.metrics[self.metrics["split"] == split].set_index("metric")["score"].to_dict()  # ty:ignore[invalid-return-type]
+        metrics_df = self.metrics[self.metrics["split"] == split].copy()
+        # If regression task and HPOCV: remove all "neg_" from the metric names
+        # If regression task and AutoML: negate all pot. neg metrics to be consistent with HPOCV
+        if self.task not in ["binary", "count_regimes", "density_regimes"]:
+            if self.method_type == "HPOCV":
+                metrics_df["metric"] = metrics_df["metric"].str.replace("neg_", "", regex=False)
+            elif self.method_type == "AutoML":
+                neg_metrics = [
+                    "root_mean_squared_error",
+                    "mean_squared_error",
+                    "mean_absolute_error",
+                    "median_absolute_error",
+                ]
+                metrics_df.loc[metrics_df["metric"].isin(neg_metrics), "score"] *= -1
+        return metrics_df.set_index("metric")["score"].to_dict()  # ty:ignore[invalid-return-type]
 
     def save(self):
         """Save the training results to the specified path."""
@@ -220,6 +255,10 @@ class Training:
         task = config["task"]
         target = config["target"]
         model_type = config["model_type"]
+
+        # Legacy support for old config files
+        if "add_lonlat" in config["dataset"].keys():
+            config["dataset"].pop("add_lonlat")
 
         dataset = DatasetEnsemble(**config["dataset"])
 
