@@ -141,11 +141,10 @@ class Training:
         else:
             return None
 
-    @property
     def get_state(self) -> xr.Dataset | pd.DataFrame | None:
         """Get the inner state of the trained model, if available."""
         if self.model_type == "espa":
-            return extract_espa_state(self.model, self.training_set)
+            return extract_espa_state(self.model.named_steps["model"], self.training_set)
         else:
             return None
 
